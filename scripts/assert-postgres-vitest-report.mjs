@@ -115,6 +115,8 @@ for (const title of [
 
 for (const title of [
   'upgrades 003 without changing existing records and persists scoped request history',
+  'rejects competing request updates across recreated store connections',
+  'returns an HTTP version conflict for competing PostgreSQL request updates',
   'rolls back a request change when history insertion fails',
   'refuses pre-existing conflicting tables without changing them or migration history',
 ]) {

@@ -1,7 +1,11 @@
 import pg from 'pg'
+import session from 'express-session'
+import request from 'supertest'
 import { afterEach, describe, expect, it } from 'vitest'
+import { createApp, type QuickBooksGateway } from './app.js'
 import { PostgresClientRequestStore, type RequestInput } from './clientRequestStore.js'
 import { PostgresAutomationRuleStore } from './automationRuleStore.js'
+import type { AppConfig } from './config.js'
 import { migrations, runMigrations } from './migrations.js'
 import { createIsolatedSchema, decideFromEnvironment, type IsolatedSchema } from './testDatabase.js'
 
@@ -74,6 +78,110 @@ describe.skipIf(!database.ok)('PostgreSQL client request storage', () => {
     await expect(pool.query('UPDATE client_document_activity SET snapshot=snapshot')).rejects.toThrow(/append-only/)
     await expect(pool.query('DELETE FROM client_document_activity')).rejects.toThrow(/append-only/)
     await expect(pool.query('TRUNCATE client_document_activity')).rejects.toThrow(/append-only/)
+  })
+  it('rejects competing request updates across recreated store connections', async () => {
+    if (!database.ok) throw new Error('A safe test database is required.')
+    const schema = await createIsolatedSchema(database.url)
+    const pool = new pg.Pool({ connectionString: schema.url, max: 1 })
+    const stores: PostgresClientRequestStore[] = []
+    active.push({ schema, pool, stores })
+    await runMigrations(pool)
+    const scope = { source: 'demo' as const, clientId: 'abc-plumbing' }
+    let first = new PostgresClientRequestStore(schema.url)
+    let second = new PostgresClientRequestStore(schema.url)
+    stores.push(first, second)
+    const created = await first.create(scope, {
+      requestType: 'Transaction Question', question: 'Please clarify this transaction.', priority: 'High',
+    }, 'Draft', { actor: 'Creator' })
+    const id = created.request.id
+
+    for (let round = 1; round <= 2; round++) {
+      const before = await first.get(scope, id)
+      expect(before).not.toBeNull()
+      if (!before) throw new Error('Expected the request to exist.')
+      const version = before.request.version
+      expect(version).toBe(round)
+      expect(await second.get(scope, id)).toEqual(before)
+      const changes = [
+        { kind: 'message-added', sender: 'Bookkeeper', message: `Round ${round}: first edit` },
+        { kind: 'message-added', sender: 'Bookkeeper', message: `Round ${round}: second edit` },
+      ] as const
+      const results = await Promise.all([
+        first.change(scope, id, version, changes[0], { actor: 'First editor' }),
+        second.change(scope, id, version, changes[1], { actor: 'Second editor' }),
+      ])
+      expect(results.filter((result) => result !== null)).toHaveLength(1)
+      const winnerIndex = results[0] ? 0 : 1
+      const loserIndex = 1 - winnerIndex
+      expect(results[loserIndex]).toBeNull()
+      const winner = results[winnerIndex]
+      if (!winner) throw new Error('Expected one competing edit to succeed.')
+      expect(winner.request).toMatchObject({ id, ...scope, version: version + 1, status: 'Waiting for Client' })
+      expect(winner.messages).toHaveLength(before.messages.length + 1)
+      expect(winner.messages.slice(0, -1)).toEqual(before.messages)
+      expect(winner.messages.at(-1)).toMatchObject({
+        ...scope, requestId: id, requestVersion: version + 1, message: changes[winnerIndex].message,
+        actor: winnerIndex === 0 ? 'First editor' : 'Second editor',
+      })
+      expect(winner.documents).toEqual(before.documents)
+      expect(winner.activity).toHaveLength(before.activity.length + 1)
+      expect(winner.activity.slice(0, -1)).toEqual(before.activity)
+      expect(winner.activity.at(-1)).toMatchObject({
+        ...scope, requestId: id, requestVersion: version + 1, kind: 'message-added',
+        detail: changes[winnerIndex], snapshot: winner.request,
+      })
+      expect(await second.get(scope, id)).toEqual(winner)
+      expect(await second.get({ source: 'demo', clientId: 'green-leaf-landscaping' }, id)).toBeNull()
+      expect(await second.get({ source: 'quickbooks', clientId: scope.clientId }, id)).toBeNull()
+      const history = await pool.query('SELECT source, client_id, request_version FROM client_request_activity WHERE request_id=$1 ORDER BY request_version', [id])
+      expect(history.rows).toEqual(winner.activity.map((event) => ({
+        source: scope.source, client_id: scope.clientId, request_version: event.requestVersion,
+      })))
+
+      if (round === 1) {
+        await first.close()
+        await second.close()
+        stores.splice(0, stores.length)
+        first = new PostgresClientRequestStore(schema.url)
+        second = new PostgresClientRequestStore(schema.url)
+        stores.push(first, second)
+        expect(await first.get(scope, id)).toEqual(winner)
+      }
+    }
+  })
+  it('returns an HTTP version conflict for competing PostgreSQL request updates', async () => {
+    if (!database.ok) throw new Error('A safe test database is required.')
+    const schema = await createIsolatedSchema(database.url)
+    const pool = new pg.Pool({ connectionString: schema.url, max: 1 })
+    const stores: PostgresClientRequestStore[] = []
+    active.push({ schema, pool, stores })
+    await runMigrations(pool)
+    const store = new PostgresClientRequestStore(schema.url)
+    stores.push(store)
+    const config: AppConfig = {
+      production: false, appOrigin: 'http://localhost:5173', corsOrigins: new Set(['http://localhost:5173']),
+      allowedEmails: new Set(), sessionSecret: 'x'.repeat(48), webRoot: '/nonexistent', devBypassAuth: true,
+    }
+    const app = createApp({ config, quickbooks: {} as QuickBooksGateway, sessionStore: new session.MemoryStore(), clientRequestStore: store })
+    const agent = request.agent(app)
+    const token = (await agent.get('/api/auth/session')).body.csrfToken
+    const root = '/api/client-requests/demo/abc-plumbing/requests'
+    const created = await agent.post(root).set('X-CSRF-Token', token).send({
+      requestType: 'Transaction Question', question: 'Please clarify this transaction.', priority: 'High', status: 'Draft',
+    })
+    expect(created.status).toBe(201)
+    const id = created.body.request.id
+    const version = created.body.request.version
+    const messages = ['First competing edit', 'Second competing edit']
+    const results = await Promise.all(messages.map((message) =>
+      agent.post(`${root}/${id}/messages`).set('X-CSRF-Token', token).send({ expectedVersion: version, sender: 'Bookkeeper', message })))
+    expect(results.map((result) => result.status).sort()).toEqual([200, 409])
+    const winnerIndex = results.findIndex((result) => result.status === 200)
+    expect(results[1 - winnerIndex].body.error).toMatch(/changed or is unavailable/i)
+    const persisted = await store.get({ source: 'demo', clientId: 'abc-plumbing' }, id)
+    expect(persisted?.request).toMatchObject({ version: version + 1, source: 'demo', clientId: 'abc-plumbing' })
+    expect(persisted?.messages.map((message) => message.message)).toEqual([messages[winnerIndex]])
+    expect(persisted?.activity.map((event) => event.kind)).toEqual(['created', 'message-added'])
   })
   it('rolls back a request change when history insertion fails', async () => {
     if (!database.ok) throw new Error('A safe test database is required.')
