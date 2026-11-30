@@ -10,6 +10,8 @@ const allowedFiles = [
   'reviewDecisions.test.ts',
   'automationRuleStore.test.ts',
   'automationRules.test.ts',
+  'clientRequestStore.test.ts',
+  'clientRequests.test.ts',
 ]
 const allowedStatuses = new Set(['passed', 'failed', 'pending', 'skipped', 'todo'])
 

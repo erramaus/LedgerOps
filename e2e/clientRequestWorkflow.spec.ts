@@ -1,0 +1,157 @@
+import { expect, test, type Page } from '@playwright/test'
+import { FakeClientRequests, mockApp } from './support'
+
+const scope = { source: 'demo' as const, clientId: 'abc-plumbing' }
+const nav = (page: Page) => page.locator('nav.main-nav').getByRole('button', { name: 'Client Requests' })
+const cards = (page: Page) => page.getByTestId('request-card')
+const actions = (page: Page) => page.getByRole('region', { name: 'Server request actions' })
+
+async function setup(page: Page) {
+  const fake = new FakeClientRequests()
+  const created = await fake.store.create(scope, { requestType: 'Transaction Question', question: 'Please explain this expense.', priority: 'Medium' }, 'Waiting for Client', {})
+  await fake.store.create({ source: 'demo', clientId: 'smith-construction' }, { requestType: 'Custom Question', question: 'Smith question', priority: 'Low' }, 'Waiting for Client', {})
+  await mockApp(page, { clientRequests: fake })
+  await page.goto('./')
+  await nav(page).click()
+  await expect(cards(page)).toHaveCount(2)
+  return { fake, id: created.request.id }
+}
+
+async function openRequest(page: Page) {
+  await cards(page).filter({ hasText: 'Please explain this expense.' }).getByRole('button', { name: 'View Request' }).click()
+  await expect(actions(page)).toBeVisible()
+}
+
+test('records simulated response, follow-up, completion and reopening, and survives refresh', async ({ page }) => {
+  const { fake, id } = await setup(page)
+  await page.getByRole('button', { name: /Simulated Client View/ }).click()
+  await openRequest(page)
+  await actions(page).getByLabel('Simulated response').fill('It was office supplies.')
+  await actions(page).getByRole('button', { name: 'Send simulated response' }).click()
+  await expect(actions(page).getByRole('status')).toContainText('Message saved')
+  await expect(page.locator('.message-thread')).toContainText('It was office supplies.')
+  expect((await fake.store.get(scope, id))?.request.status).toBe('Client Responded')
+  await page.reload()
+  await nav(page).click()
+  await openRequest(page)
+  await actions(page).getByLabel('Follow-up message').fill('Please provide the invoice.')
+  await actions(page).getByRole('button', { name: 'Send Follow-Up' }).click()
+  await expect(actions(page).getByRole('status')).toContainText('Message saved')
+  await expect(page.locator('.message-thread')).toContainText('Please provide the invoice.')
+  expect((await fake.store.get(scope, id))?.request.status).toBe('Waiting for Client')
+  await actions(page).getByRole('button', { name: 'Complete Request' }).click()
+  await expect(actions(page).getByRole('status')).toContainText('completed')
+  expect((await fake.store.get(scope, id))?.request.status).toBe('Completed')
+  await actions(page).getByRole('button', { name: 'Reopen Request' }).click()
+  await expect(actions(page).getByRole('status')).toContainText('reopened')
+  const detail = await fake.store.get(scope, id)
+  expect(detail?.request.status).toBe('Waiting for Client')
+  expect(detail?.messages.map((message) => message.sender)).toEqual(['Simulated Client', 'Bookkeeper'])
+  expect((await fake.store.list({ source: 'demo', clientId: 'smith-construction' }))[0].version).toBe(1)
+  expect(fake.reads.filter((path) => path === `/demo/abc-plumbing/requests/${id}`).length).toBeGreaterThanOrEqual(5)
+})
+
+test('preserves follow-up on conflict, reloads and retries with the current version', async ({ page }) => {
+  const { fake, id } = await setup(page)
+  await openRequest(page)
+  await actions(page).getByLabel('Follow-up message').fill('Please check this.')
+  await fake.store.change(scope, id, 1, { kind: 'message-added', sender: 'Simulated Client', message: 'A concurrent response' }, {})
+  await actions(page).getByRole('button', { name: 'Send Follow-Up' }).click()
+  await expect(actions(page).getByRole('alert')).toContainText('another session')
+  await expect(actions(page).getByLabel('Follow-up message')).toHaveValue('Please check this.')
+  await actions(page).getByRole('button', { name: 'Reload request' }).click()
+  await expect(page.locator('.message-thread')).toContainText('A concurrent response')
+  await expect(actions(page).getByLabel('Follow-up message')).toHaveValue('Please check this.')
+  await actions(page).getByRole('button', { name: 'Send Follow-Up' }).click()
+  await expect(actions(page).getByRole('status')).toContainText('Message saved')
+  expect((await fake.store.get(scope, id))?.messages.map((item) => item.message)).toEqual(['A concurrent response', 'Please check this.'])
+})
+
+test('preserves a rejected response and allows retry without duplicate writes', async ({ page }) => {
+  const { fake, id } = await setup(page)
+  await page.getByRole('button', { name: /Simulated Client View/ }).click()
+  await openRequest(page)
+  await page.route('**/api/client-requests/demo/abc-plumbing/requests/*/messages', async (route) => {
+    await route.fulfill({ status: 400, json: { error: 'Test rejection.' } })
+  })
+  await actions(page).getByLabel('Simulated response').fill('Keep my reply.')
+  await actions(page).getByRole('button', { name: 'Send simulated response' }).click()
+  await expect(actions(page).getByRole('alert')).toContainText('Test rejection')
+  await expect(actions(page).getByLabel('Simulated response')).toHaveValue('Keep my reply.')
+  await page.unroute('**/api/client-requests/demo/abc-plumbing/requests/*/messages')
+  await actions(page).getByRole('button', { name: 'Send simulated response' }).click()
+  await expect(actions(page).getByRole('status')).toContainText('Message saved')
+  expect((await fake.store.get(scope, id))?.messages).toHaveLength(1)
+})
+
+test('preserves a simulated draft across tabs and records a selected suggested category', async ({ page }) => {
+  const { fake, id } = await setup(page)
+  await page.getByRole('button', { name: /Simulated Client View/ }).click()
+  await openRequest(page)
+  await actions(page).getByRole('button', { name: 'Materials', exact: true }).click()
+  await expect(actions(page).getByLabel('Simulated response')).toHaveValue('Materials')
+  await page.locator('nav.main-nav').getByRole('button', { name: 'Receivables' }).click()
+  await nav(page).click()
+  await page.getByRole('button', { name: /Simulated Client View/ }).click()
+  await openRequest(page)
+  await expect(actions(page).getByLabel('Simulated response')).toHaveValue('Materials')
+  await actions(page).getByRole('button', { name: 'Send simulated response' }).click()
+  await expect(actions(page).getByRole('status')).toContainText('Message saved')
+  const details = await fake.store.get(scope, id)
+  expect(details?.request.responseCategory).toBe('Materials')
+  expect(details?.messages[0]).toMatchObject({ sender: 'Simulated Client', message: 'Materials' })
+})
+
+test('blocks a duplicate when verification fails until the request is reloaded and reviewed', async ({ page }) => {
+  const { fake, id } = await setup(page)
+  await openRequest(page)
+  await actions(page).getByLabel('Follow-up message').fill('Check the record.')
+  let failRead = true
+  await page.route(`**/api/client-requests/demo/abc-plumbing/requests/${id}`, async (route) => {
+    if (failRead && route.request().method() === 'GET') await route.fulfill({ status: 503, json: { error: 'Read failed.' } })
+    else await route.fallback()
+  })
+  await actions(page).getByRole('button', { name: 'Send Follow-Up' }).click()
+  await expect(actions(page).getByRole('alert')).toContainText('may already have been saved')
+  await expect(actions(page).getByRole('button', { name: 'Send Follow-Up' })).toBeDisabled()
+  expect((await fake.store.get(scope, id))?.messages).toHaveLength(1)
+  failRead = false
+  await actions(page).getByRole('button', { name: 'Reload request' }).click()
+  await expect(page.locator('.message-thread')).toContainText('Check the record.')
+  await expect(actions(page).getByLabel('Follow-up message')).toHaveValue('Check the record.')
+  await expect(actions(page).getByRole('button', { name: 'Send Follow-Up' })).toBeDisabled()
+  await actions(page).getByRole('button', { name: /I reviewed the request/ }).click()
+  await expect(actions(page).getByRole('button', { name: 'Send Follow-Up' })).toBeEnabled()
+  expect((await fake.store.get(scope, id))?.messages).toHaveLength(1)
+})
+
+test('does not complete a receipt request without a matched receipt', async ({ page }) => {
+  const fake = new FakeClientRequests()
+  await fake.store.create(scope, { requestType: 'Missing Receipt', question: 'Receipt needed', priority: 'Medium' }, 'Waiting for Client', {})
+  await mockApp(page, { clientRequests: fake })
+  await page.goto('./')
+  await nav(page).click()
+  await cards(page).getByRole('button', { name: 'View Request' }).click()
+  await expect(actions(page).getByRole('button', { name: 'Complete Request' })).toBeDisabled()
+  await expect(actions(page)).toContainText('receipt matching is connected and verified')
+  expect(fake.writes).toHaveLength(0)
+})
+
+test('keeps the original client and prevents duplicate writes during navigation', async ({ page }) => {
+  const { fake, id } = await setup(page)
+  await openRequest(page)
+  await page.route('**/api/client-requests/demo/abc-plumbing/requests/*/messages', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    await route.fallback()
+  })
+  await actions(page).getByLabel('Follow-up message').fill('Only the ABC client should see this.')
+  await actions(page).getByRole('button', { name: 'Send Follow-Up' }).click()
+  await expect(actions(page).getByRole('button', { name: 'Send Follow-Up' })).toBeDisabled()
+  await page.locator('label.client-switcher select').selectOption({ label: 'Smith Construction' })
+  await expect.poll(async () => (await fake.store.get(scope, id))?.messages.length).toBe(1)
+  expect((await fake.store.list({ source: 'demo', clientId: 'smith-construction' }))[0].version).toBe(1)
+  expect(fake.writes.filter((path) => path.endsWith('/messages'))).toHaveLength(1)
+  await page.locator('label.client-switcher select').selectOption({ label: 'ABC Plumbing' })
+  await openRequest(page)
+  await expect(page.locator('.message-thread')).toContainText('Only the ABC client should see this.')
+})

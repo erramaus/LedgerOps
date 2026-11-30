@@ -16,6 +16,7 @@ import { MemoryDemoWorkpaperStore, PostgresDemoWorkpaperStore } from './demoWork
 import { MemoryDemoResetRepository, PostgresDemoResetRepository } from './demoReset.js'
 import { MemoryReviewDecisionStore, PostgresReviewDecisionStore } from './reviewDecisionStore.js'
 import { MemoryAutomationRuleStore, PostgresAutomationRuleStore } from './automationRuleStore.js'
+import { MemoryClientRequestStore, PostgresClientRequestStore } from './clientRequestStore.js'
 import { seedDemoRecords } from './demoSeed.js'
 import { assertMigrationsCurrent, runMigrations } from './migrations.js'
 
@@ -76,7 +77,9 @@ if (!reviewDecisionStore.durable) console.warn('DATABASE_URL is not set: review 
 const automationRuleStore = loaded.databaseUrl ? new PostgresAutomationRuleStore(loaded.databaseUrl) : new MemoryAutomationRuleStore()
 await automationRuleStore.seedDemo()
 if (!automationRuleStore.durable) console.warn('DATABASE_URL is not set: automation rules and activity are temporary server-memory records and will be lost on restart.')
-const app = createApp({ config: loaded.app, quickbooks, authProvider, sessionStore, reconciliationStore, monthEndStore, demoEntryStore, demoJournalStore, demoPaymentStore, demoWorkpaperStore, demoResetRepository, reviewDecisionStore, automationRuleStore })
+const clientRequestStore = loaded.databaseUrl ? new PostgresClientRequestStore(loaded.databaseUrl) : new MemoryClientRequestStore()
+if (!clientRequestStore.durable) console.warn('DATABASE_URL is not set: client requests are temporary server-memory records and will be lost on restart.')
+const app = createApp({ config: loaded.app, quickbooks, authProvider, sessionStore, reconciliationStore, monthEndStore, demoEntryStore, demoJournalStore, demoPaymentStore, demoWorkpaperStore, demoResetRepository, reviewDecisionStore, automationRuleStore, clientRequestStore })
 
 if (loaded.devBypassRefusal) console.error(`LEDGEROPS_DEV_BYPASS_AUTH was REFUSED and sign-in stays required: ${loaded.devBypassRefusal}.`)
 if (loaded.app.devBypassAuth) console.warn('*** LOCAL DEVELOPMENT AUTH BYPASS IS ACTIVE: demo routes need no sign-in; QuickBooks routes still require real sign-in. Listening on 127.0.0.1 only. ***')

@@ -133,6 +133,7 @@ export type ClientDocument = {
   vendor?: string
   amount?: string
   reviewStatus: ClientDocumentReviewStatus
+  reviewStatusRecorded?: boolean
   matchStatus?: ReceiptMatchStatus
   matchedTransactionId?: string
   requestId?: string
@@ -141,6 +142,7 @@ export type ClientDocument = {
 
 export type ClientRequest = {
   id: string
+  version?: number
   client: string
   clientId?: string
   requestType: ClientRequestType

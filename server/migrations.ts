@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from 'pg'
 import { initialStoreSchemaMigration } from './migrations/001_initial_store_schema.js'
 import { reviewDecisionsMigration } from './migrations/002_review_decisions.js'
 import { automationRulesMigration } from './migrations/003_automation_rules.js'
+import { clientRequestsMigration } from './migrations/004_client_requests.js'
 
 export type Migration = {
   version: number
@@ -11,7 +12,7 @@ export type Migration = {
   validate?: (client: PoolClient) => Promise<void>
 }
 
-export const migrations: readonly Migration[] = [initialStoreSchemaMigration, reviewDecisionsMigration, automationRulesMigration]
+export const migrations: readonly Migration[] = [initialStoreSchemaMigration, reviewDecisionsMigration, automationRulesMigration, clientRequestsMigration]
 const MIGRATION_LOCK_KEY = '5812402391846201'
 const TRACKING_TABLE = 'ledgerops_schema_migrations'
 

@@ -113,4 +113,16 @@ for (const title of [
   }
 }
 
-console.log(`Verified ${report.numPassedTests} PostgreSQL storage, migration, review-decision, and automation tests passed with no skips.`)
+for (const title of [
+  'upgrades 003 without changing existing records and persists scoped request history',
+  'rolls back a request change when history insertion fails',
+  'refuses pre-existing conflicting tables without changing them or migration history',
+]) {
+  if (!assertions.some((test) => test.status === 'passed'
+    && test.ancestorTitles?.includes('PostgreSQL client request storage') && test.title === title)) {
+    console.error(`Required PostgreSQL client request test did not pass: ${title}.`)
+    process.exit(1)
+  }
+}
+
+console.log(`Verified ${report.numPassedTests} PostgreSQL storage, migration, review-decision, automation, and client request tests passed with no skips.`)

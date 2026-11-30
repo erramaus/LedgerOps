@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction, type RefObject } from "react";
 import { demoDataService } from "./services/demoDataService";
 import type {
   Bill,
@@ -104,6 +104,10 @@ import { suggestCategories } from "./services/categorySuggestions";
 import { bestRuleMatch, previewRule, validateRuleInput, type AutomationRule } from "./services/automationRules";
 import { downloadLegacyAutomationExport, readRecurringDecisions, writeRecurringDecisions, type AutomationAuditEvent, type RecurringDecision } from "./services/automationStore";
 import { automationService, AutomationApiError, type AutomationActivityInput, type AutomationRuleDraft, type ServerAutomationRule } from "./services/automationService";
+import { downloadLegacyClientRequests } from "./services/clientRequestLegacyExport";
+import { ClientRequestApiError, clientRequestService, confirmCreatedRequest } from "./services/clientRequestService";
+import type { RequestInput } from "../server/clientRequestStore";
+import { documentViewData, requestViewData } from "./services/clientRequestViewData";
 import { buildAutomationTasks } from "./services/automationReminders";
 import { demoRecurringHistory } from "./services/automationDemoData";
 import { historyFromTransactions, recurringFromHistory, type RecurringPattern } from "./services/recurringTransactions";
@@ -178,6 +182,11 @@ import { lastCompleteMonth, monthLabel, periodEnd, type Period } from "../shared
 
 // The demo books run from May to August 2026; August is the month the live demo transactions belong to.
 const DEMO_DEFAULT_PERIOD: Period = { year: 2026, month: 8 };
+
+function requestWritesAvailable() {
+  window.alert("Client request creation is temporarily unavailable while server-backed editing is being connected. No request was saved.");
+  return false;
+}
 
 const {
   bills: demoBills,
@@ -254,6 +263,10 @@ type AuditLogEntry = {
   result: "Success" | "Failed";
 };
 
+type RequestActionState = { state: "saving" | "error" | "conflict" | "uncertain" | "saved"; message: string };
+type ReceiptDraft = { name: string; vendor: string; amount: string; date: string };
+type ReplyDraft = { response: string; followUp: string; receipt?: ReceiptDraft };
+
 type MonthEndCompletion = {
   client: string;
   month: string;
@@ -290,6 +303,14 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   );
   // Kept here, not in the Client Requests page, so an unsaved request survives opening a request or visiting another tab.
   const [requestDraft, setRequestDraft] = useState<RequestDraft>(emptyRequestDraft);
+  const [requestReplyDrafts, setRequestReplyDrafts] = useState<Record<string, ReplyDraft>>({});
+  const [requestActionStates, setRequestActionStates] = useState<Record<string, RequestActionState>>({});
+  const requestActionBusy = useRef(false);
+  const [requestCreationStatus, setRequestCreationStatus] = useState<"idle" | "saving" | "error" | "conflict" | "uncertain" | "verify" | "saved">("idle");
+  const [requestCreationMessage, setRequestCreationMessage] = useState("");
+  const [requestListRevision, setRequestListRevision] = useState(0);
+  const requestCreationBusy = useRef(false);
+  const requestCreationPending = useRef<{ clientId: string; id: string; input: RequestInput; status: "Draft" | "Waiting for Client"; draft: RequestDraft } | null>(null);
   const [documents, setDocuments] = useState<ClientDocument[]>([
     ...clientDocumentsFor(demoClient.id, demoClient.name),
     ...baseClients.filter((client) => client.id !== demoClient.id).flatMap((client) => clientDocumentsFor(client.id, client.name)),
@@ -857,6 +878,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   };
 
   const createRequest = (transaction: Transaction) => {
+    if (!requestWritesAvailable()) return;
     const request = draftRequest({
       client: activeDemoClient?.name ?? demoClient.name,
       clientId: transaction.clientId ?? activeDemoClientId,
@@ -885,6 +907,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   };
 
   const createQuickBooksRequest = (transaction: LedgerTransaction, question: string) => {
+    if (!requestWritesAvailable()) return;
     const request = normalizeRequest({
       id: `request-${transaction.quickBooksId || transaction.id}`,
       client: sandboxName,
@@ -940,6 +963,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
     relatedTransaction: string,
     relatedAmount: string,
   ) => {
+    if (!requestWritesAvailable()) return;
     const request = draftRequest({
       client: activeDemoClient?.name ?? demoClient.name,
       clientId: activeDemoClientId,
@@ -1007,6 +1031,105 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
       source: "demo",
       summary: `${input.status === "Draft" ? "Saved" : "Sent"} ${input.requestType.toLowerCase()} request for ${clientName}.`,
     });
+  };
+
+  const verifyCreatedRequest = async (pending: NonNullable<typeof requestCreationPending.current>) => {
+    const details = await clientRequestService.get({ source: "demo", clientId: pending.clientId }, pending.id);
+    confirmCreatedRequest(details.request, pending.input, pending.status);
+    requestCreationPending.current = null;
+    setRequestDraft((current) => current === pending.draft ? emptyRequestDraft : current);
+    const name = baseClients.find((client) => client.id === pending.clientId)?.name ?? pending.clientId;
+    setRequestCreationMessage(`${pending.status === "Draft" ? "Draft saved" : "Request sent"} for ${name}. Demo requests are not sent to a real client.`);
+    setRequestCreationStatus("saved");
+    setRequestListRevision((revision) => revision + 1);
+  };
+
+  const createServerRequest = async (input: {
+    clientId: string; requestType: ClientRequestType; question: string; dueDate?: string;
+    status: ClientRequestStatus; relatedTransactionId?: string; relatedTransaction?: string; relatedAmount?: string;
+  }) => {
+    if (requestCreationBusy.current || requestCreationPending.current || requestCreationStatus === "uncertain") return;
+    if (!baseClients.some((client) => client.id === input.clientId) || (input.status !== "Draft" && input.status !== "Waiting for Client")) {
+      setRequestCreationStatus("error");
+      setRequestCreationMessage("Select a valid demo client and request status.");
+      return;
+    }
+    const savedInput: RequestInput = {
+      requestType: input.requestType, question: input.question, dueDate: input.dueDate,
+      priority: input.requestType === "Missing Receipt" || input.requestType === "Statement Request" ? "High" : "Medium",
+      relatedTransactionId: input.relatedTransactionId, relatedTransaction: input.relatedTransaction, relatedAmount: input.relatedAmount,
+      requestedDocumentType: input.requestType === "Missing Receipt" ? "Receipt" : input.requestType === "Statement Request" ? "Bank Statement" : undefined,
+    };
+    requestCreationBusy.current = true;
+    setRequestCreationStatus("saving");
+    setRequestCreationMessage("");
+    try {
+      const created = await clientRequestService.create({ source: "demo", clientId: input.clientId }, savedInput, input.status);
+      const pending = { clientId: input.clientId, id: created.request.id, input: savedInput, status: input.status, draft: requestDraft };
+      requestCreationPending.current = pending;
+      try {
+        await verifyCreatedRequest(pending);
+      } catch (error) {
+        setRequestCreationStatus("verify");
+        setRequestCreationMessage(`The server accepted the request, but its saved state could not be verified: ${error instanceof Error ? error.message : "Unknown error."} Retry verification instead of creating another request.`);
+      }
+    } catch (error) {
+      const rejected = error instanceof ClientRequestApiError && error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408;
+      setRequestCreationStatus(rejected ? (error.status === 409 ? "conflict" : "error") : "uncertain");
+      setRequestCreationMessage(rejected
+        ? `Request not saved: ${error.message}${error.status === 409 ? " Reload the request list before trying again." : ""}`
+        : "The server did not confirm whether the request was created. Reload the list and check the client's records before attempting another submission.");
+    } finally {
+      requestCreationBusy.current = false;
+    }
+  };
+
+  const retryRequestVerification = async () => {
+    const pending = requestCreationPending.current;
+    if (!pending || requestCreationBusy.current) return;
+    requestCreationBusy.current = true;
+    setRequestCreationStatus("saving");
+    try {
+      await verifyCreatedRequest(pending);
+    } catch (error) {
+      setRequestCreationStatus("verify");
+      setRequestCreationMessage(`Verification failed: ${error instanceof Error ? error.message : "Unknown error."} Reload and review the saved request before retrying.`);
+    } finally {
+      requestCreationBusy.current = false;
+    }
+  };
+
+  const sendSavedDraft = async (request: ClientRequest) => {
+    if (requestCreationBusy.current || !request.clientId || !request.version || request.status !== "Draft") return;
+    requestCreationBusy.current = true;
+    setRequestCreationStatus("saving");
+    setRequestCreationMessage("");
+    let writeConfirmed = false;
+    try {
+      const scope = { source: "demo" as const, clientId: request.clientId };
+      const changed = await clientRequestService.setStatus(scope, request.id, request.version, "Waiting for Client");
+      writeConfirmed = true;
+      const reloaded = await clientRequestService.get(scope, request.id);
+      if (reloaded.request.version !== changed.request.version || reloaded.request.status !== "Waiting for Client"
+        || reloaded.request.question !== request.question || reloaded.request.requestType !== request.requestType
+        || reloaded.request.dueDate !== request.dueDate || reloaded.request.priority !== request.priority
+        || reloaded.request.relatedTransactionId !== request.relatedTransactionId
+        || reloaded.request.relatedTransaction !== request.relatedTransaction || reloaded.request.relatedAmount !== request.relatedAmount
+        || reloaded.request.requestedDocumentType !== request.requestedDocumentType) {
+        throw new Error("The request changed while it was being verified.");
+      }
+      setRequestCreationStatus("saved");
+      setRequestCreationMessage(`Request sent for ${request.client}. Demo requests are not sent to a real client.`);
+      setRequestListRevision((revision) => revision + 1);
+    } catch (error) {
+      const conflict = !writeConfirmed && error instanceof ClientRequestApiError && error.status === 409;
+      const rejected = !writeConfirmed && error instanceof ClientRequestApiError && error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408;
+      setRequestCreationStatus(conflict ? "conflict" : rejected ? "error" : "uncertain");
+      setRequestCreationMessage(conflict ? "This request changed in another session. Reload it before sending."
+        : rejected ? `Request not sent: ${error.message}` : "The server did not confirm the saved draft's status. Reload and review it before trying again.");
+    } finally {
+      requestCreationBusy.current = false;
+    }
   };
 
   // Opening a request from All clients first selects its client, so the detail, the other tabs and the books agree.
@@ -1653,7 +1776,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
           <Dashboard
             client={activeClient}
             companyOpen={source === "quickbooks" && companyOpen}
-            companyName={sandboxName}
+            companyName={source === "quickbooks" ? sandboxName : ""}
             source={source}
             available={queueAvailable}
             tasks={visibleTasks}
@@ -1831,7 +1954,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
             onNavigate={openStepView}
           />
         ) : view === "Client Requests" ? (
-          <ClientRequests
+          <ServerClientRequests
             source={source}
             clients={baseClients}
             selectedClientId={activeClient?.id ?? demoClient.id}
@@ -1856,6 +1979,22 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
             onApproveRequest={approveRequest}
             onRejectRequest={rejectRequest}
             onMatchReceipt={matchReceiptDocument}
+            onExportLegacy={() => downloadLegacyClientRequests(requests, documents, portalAudit)}
+            companyName={source === "quickbooks" ? sandboxName : ""}
+            creationStatus={requestCreationStatus}
+            creationMessage={requestCreationMessage}
+            creationRevision={requestListRevision}
+            onServerCreate={createServerRequest}
+            onSendSavedDraft={sendSavedDraft}
+            onRetryVerification={() => void retryRequestVerification()}
+            onReviewCreation={() => { if (requestCreationStatus === "conflict" || requestCreationStatus === "error") { setRequestCreationStatus("idle"); setRequestCreationMessage(""); } setRequestListRevision((revision) => revision + 1); }}
+            onAcknowledgeCreation={() => { requestCreationPending.current = null; setRequestCreationStatus("idle"); setRequestCreationMessage(""); }}
+            replyDrafts={requestReplyDrafts}
+            onReplyDraftChange={setRequestReplyDrafts}
+            actionBusy={requestActionBusy}
+            actionStates={requestActionStates}
+            onActionStates={setRequestActionStates}
+            onActionSettled={() => setRequestListRevision((current) => current + 1)}
           />
         ) : (
           <Settings
@@ -2041,6 +2180,7 @@ function Dashboard({
     return (
       <ClientDashboard
         today={today}
+        documents={documents}
         client={client}
         companyName={companyName}
         source={source}
@@ -2061,7 +2201,6 @@ function Dashboard({
         onReceivables={onReceivables}
         onPayables={onPayables}
         onReports={onReports}
-        documents={documents}
       />
     );
 
@@ -2742,6 +2881,89 @@ function SummaryCard({
   );
 }
 
+function ServerClientRequests(props: Parameters<typeof ClientRequests>[0] & { companyName: string; creationRevision: number }) {
+  const { source, clients, selectedClientId, clientSelected, companyName } = props;
+  const clientIds = source === "quickbooks" ? [QUICKBOOKS_CLIENT_ID] : clientSelected ? [selectedClientId] : clients.map((client) => client.id);
+  const scopeKey = `${source}:${clientIds.join(",")}`;
+  const [revision, setRevision] = useState(0);
+  const [loaded, setLoaded] = useState<{ key: string; requests: ClientRequest[]; documents: ClientDocument[]; durable: boolean } | null>(null);
+  const [error, setError] = useState<{ key: string; message: string } | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [mode, setMode] = useState<"bookkeeper" | "client">("bookkeeper");
+  const [exportError, setExportError] = useState(false);
+  const refreshRequest = async (item: ClientRequest) => {
+    if (!item.clientId || source !== "demo") throw new Error("The demo request scope is unavailable.");
+    const details = await clientRequestService.get({ source: "demo", clientId: item.clientId }, item.id);
+    setLoaded((current) => current?.key === scopeKey ? {
+      ...current,
+      requests: current.requests.map((request) => request.id === item.id && request.clientId === item.clientId ? requestViewData(details, item.client) : request),
+      documents: [...current.documents.filter((document) => document.requestId !== item.id), ...details.documents.map((document) => documentViewData(document, item.client))],
+    } : current);
+    return details;
+  };
+
+  useEffect(() => {
+    let active = true;
+    setLoaded(null);
+    setError(null);
+    const ids = source === "quickbooks" ? [QUICKBOOKS_CLIENT_ID] : clientSelected ? [selectedClientId] : clients.map((client) => client.id);
+    void Promise.all(ids.map(async (clientId) => {
+      const scope = { source, clientId };
+      const [list, standalone] = await Promise.all([clientRequestService.list(scope), clientRequestService.listDocuments(scope)]);
+      const details = await Promise.all(list.requests.map((request) => clientRequestService.get(scope, request.id)));
+      const name = source === "quickbooks" ? companyName : clients.find((client) => client.id === clientId)?.name;
+      if (!name) throw new Error("The client for a request is unavailable.");
+      return {
+        durable: list.durable && standalone.durable,
+        requests: details.map((detail) => requestViewData(detail, name)),
+        documents: [...standalone.documents.map((document) => documentViewData(document, name)), ...details.flatMap((detail) => detail.documents.map((document) => documentViewData(document, name)))],
+      };
+    })).then((groups) => {
+      if (!active) return;
+      const requests = groups.flatMap((group) => group.requests);
+      if (new Set(requests.map((request) => request.id)).size !== requests.length) throw new Error("The server returned duplicate request IDs.");
+      setSelectedId((id) => requests.some((request) => request.id === id) ? id : null);
+      setLoaded({ key: scopeKey, requests, documents: groups.flatMap((group) => group.documents), durable: groups.every((group) => group.durable) });
+    }).catch((failure: unknown) => {
+      if (active) setError({ key: scopeKey, message: failure instanceof Error ? failure.message : "Client requests could not be loaded." });
+    });
+    return () => { active = false; };
+  }, [scopeKey, revision, props.creationRevision, source, clientSelected, selectedClientId, clients, companyName]);
+
+  if (!loaded || loaded.key !== scopeKey) {
+    const failure = error?.key === scopeKey ? error.message : null;
+    return <div className="page-content">
+      <h2>Client Requests</h2>
+      {failure ? <div role="alert" className="data-state-message error">
+        <p>Client requests could not be loaded: {failure}</p>
+        <button className="secondary-button" onClick={() => setRevision((value) => value + 1)}>Retry</button>
+      </div> : <p role="status">Loading client requests...</p>}
+      <button className="secondary-button" onClick={() => {
+        try { props.onExportLegacy(); setExportError(false); }
+        catch { setExportError(true); }
+      }}>Export local requests and documents</button>
+      {exportError && <p role="alert">The current session data could not be exported.</p>}
+    </div>;
+  }
+  return <ClientRequests
+    {...props}
+    readOnly
+    requests={loaded.requests}
+    documents={loaded.documents}
+    auditEvents={[]}
+    selectedRequest={loaded.requests.find((request) => request.id === selectedId) ?? null}
+    onSelect={(request) => {
+      if (source === "demo" && !clientSelected) props.onSelect(request);
+      setSelectedId(request.id);
+    }}
+    onBack={() => { props.onBack(); setSelectedId(null); }}
+    storageNotice={loaded.durable ? "Requests are loaded from server storage." : "Requests are loaded from server memory and will not survive a server restart."}
+    onRefreshServerRequest={refreshRequest}
+    serverMode={mode}
+    onServerModeChange={setMode}
+  />;
+}
+
 function ClientRequests({
   source,
   clients,
@@ -2767,6 +2989,25 @@ function ClientRequests({
   onApproveRequest,
   onRejectRequest,
   onMatchReceipt,
+  onExportLegacy,
+  readOnly = false,
+  storageNotice,
+  creationStatus = "idle",
+  creationMessage,
+  onServerCreate,
+  onSendSavedDraft,
+  onRetryVerification,
+  onReviewCreation,
+  onAcknowledgeCreation,
+  replyDrafts,
+  onReplyDraftChange,
+  actionBusy,
+  actionStates,
+  onActionStates,
+  onActionSettled,
+  onRefreshServerRequest,
+  serverMode,
+  onServerModeChange,
 }: {
   source: AccountSource;
   clients: Client[];
@@ -2802,14 +3043,39 @@ function ClientRequests({
   onApproveRequest: (request: ClientRequest, message: string) => void;
   onRejectRequest: (request: ClientRequest, message: string) => void;
   onMatchReceipt: (request: ClientRequest, documentId: string, transactionId: string) => void;
+  onExportLegacy: () => void;
+  readOnly?: boolean;
+  storageNotice?: string;
+  creationStatus?: "idle" | "saving" | "error" | "conflict" | "uncertain" | "verify" | "saved";
+  creationMessage?: string;
+  onServerCreate?: (input: {
+    clientId: string; requestType: ClientRequestType; question: string; dueDate?: string; status: ClientRequestStatus;
+    relatedTransactionId?: string; relatedTransaction?: string; relatedAmount?: string;
+  }) => Promise<void>;
+  onSendSavedDraft?: (request: ClientRequest) => Promise<void>;
+  onRetryVerification?: () => void;
+  onReviewCreation?: () => void;
+  onAcknowledgeCreation?: () => void;
+  replyDrafts: Record<string, ReplyDraft>;
+  onReplyDraftChange: Dispatch<SetStateAction<Record<string, ReplyDraft>>>;
+  actionBusy: RefObject<boolean>;
+  actionStates: Record<string, RequestActionState>;
+  onActionStates: Dispatch<SetStateAction<Record<string, RequestActionState>>>;
+  onActionSettled: () => void;
+  onRefreshServerRequest?: (request: ClientRequest) => Promise<import("../server/clientRequestStore").RequestDetails>;
+  serverMode?: "bookkeeper" | "client";
+  onServerModeChange?: (mode: "bookkeeper" | "client") => void;
 }) {
   const [filters, setFilters] = useState<RequestFilters>(emptyRequestFilters);
-  const [mode, setMode] = useState<"bookkeeper" | "client">("bookkeeper");
+  const [localMode, setLocalMode] = useState<"bookkeeper" | "client">("bookkeeper");
+  const mode = serverMode ?? localMode;
+  const setMode = onServerModeChange ?? setLocalMode;
   const [portalClientId, setPortalClientId] = useState(selectedClientId);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [openDocumentId, setOpenDocumentId] = useState<string | null>(null);
   const [portalSubject, setPortalSubject] = useState("");
   const [portalMessage, setPortalMessage] = useState("");
+  const [exportError, setExportError] = useState<string | null>(null);
 
   useEffect(() => {
     setPortalClientId(selectedClientId);
@@ -2850,7 +3116,7 @@ function ClientRequests({
   const updateDraft = (changes: Partial<RequestDraft>) => onDraftChange({ ...draft, ...changes });
   const submitDraft = (status: ClientRequestStatus) => {
     if (!canSubmit || !effectiveClientId) return;
-    onCreateRequest({
+    const input = {
       clientId: effectiveClientId,
       requestType: draft.type,
       question: message.trim(),
@@ -2858,8 +3124,9 @@ function ClientRequests({
       status,
       relatedTransaction: draft.transaction.trim() || undefined,
       relatedAmount: draft.amount.trim() || undefined,
-    });
-    onDraftChange(emptyRequestDraft);
+    };
+    if (onServerCreate) void onServerCreate(input);
+    else { onCreateRequest(input); onDraftChange(emptyRequestDraft); }
     setConfirmDiscard(false);
   };
 
@@ -2881,6 +3148,19 @@ function ClientRequests({
         onApproveRequest={onApproveRequest}
         onRejectRequest={onRejectRequest}
         onMatchReceipt={onMatchReceipt}
+        readOnly={readOnly}
+        creationStatus={creationStatus}
+        creationMessage={creationMessage}
+        onSendSavedDraft={onSendSavedDraft}
+        onReviewCreation={onReviewCreation}
+        onAcknowledgeCreation={onAcknowledgeCreation}
+        replyDrafts={replyDrafts}
+        onReplyDraftChange={onReplyDraftChange}
+        actionBusy={actionBusy}
+        actionStates={actionStates}
+        onActionStates={onActionStates}
+        onActionSettled={onActionSettled}
+        onRefreshServerRequest={onRefreshServerRequest}
       />
     );
   return (
@@ -2890,7 +3170,7 @@ function ClientRequests({
           <h2>Client Requests</h2>
           <p className="muted">
             {mode === "bookkeeper"
-              ? <>Questions, follow-ups, and uploaded demo documents for {source === "demo" ? <ClientName /> : "the connected company"}.</>
+              ? <>Questions, follow-ups, and document metadata for {source === "demo" ? <ClientName /> : "the connected company"}.</>
               : "Demo-only simulated client portal. This is not a secure external login."}
           </p>
         </div>
@@ -2898,6 +3178,19 @@ function ClientRequests({
           <strong>{scopeCounts.active}</strong> active of {scopeCounts.total} total requests
         </span>
       </section>
+      <button className="secondary-button" onClick={() => {
+        try { onExportLegacy(); setExportError(null); }
+        catch { setExportError("The current session data could not be exported."); }
+      }}>Export local requests and documents</button>
+      {exportError && <p className="settings-error" role="alert">{exportError}</p>}
+      {readOnly && <p role="status" className="data-state-message">{storageNotice} Demo responses and receipt metadata are simulated; no real messages or files are sent. Receipt matching remains unavailable. Existing session data is separate and can be exported.</p>}
+      {creationStatus === "saving" && <p role="status">Saving and verifying request...</p>}
+      {creationMessage && <div role={creationStatus === "saved" ? "status" : "alert"} className="data-state-message">
+        <p>{creationMessage}</p>
+        {creationStatus === "verify" && <button className="secondary-button" onClick={onRetryVerification}>Retry verification</button>}
+        {(creationStatus === "uncertain" || creationStatus === "verify" || creationStatus === "error" || creationStatus === "conflict") && <button className="secondary-button" onClick={onReviewCreation}>Reload requests</button>}
+        {(creationStatus === "uncertain" || creationStatus === "verify") && <button className="secondary-button" onClick={onAcknowledgeCreation}>I checked the server records; allow another submission</button>}
+      </div>}
       {source === "demo" && (
         <div className="filter-row" aria-label="Client request modes">
           <button className={`filter-button ${mode === "bookkeeper" ? "active" : ""}`} onClick={() => setMode("bookkeeper")}>Bookkeeper View<span>Internal</span></button>
@@ -2909,12 +3202,12 @@ function ClientRequests({
           <div className="portal-header">
             <div>
               <h2>Simulated Client Portal</h2>
-              <p className="muted">Use this demo view to reply, submit safe fixture documents, and send messages without exposing data publicly.</p>
+              <p className="muted">Demo-only view. Open a request to record a simulated response or receipt metadata. Standalone messages are unavailable.</p>
             </div>
             <label>
               Client
               <select value={portalClientId} onChange={(event) => setPortalClientId(event.target.value)}>
-                {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+                {clients.filter((client) => !clientSelected || client.id === selectedClientId).map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
               </select>
             </label>
           </div>
@@ -2933,7 +3226,7 @@ function ClientRequests({
               <textarea value={portalMessage} onChange={(event) => setPortalMessage(event.target.value)} placeholder="Type a message to your bookkeeper." />
             </label>
             <div className="reset-actions">
-              <button className="primary-button" onClick={() => {
+              <button className="primary-button" disabled={readOnly} onClick={() => {
                 if (!portalSubject.trim() || !portalMessage.trim()) return;
                 onCreateClientMessage(portalClientId, portalSubject.trim(), portalMessage.trim());
                 setPortalSubject("");
@@ -2958,7 +3251,7 @@ function ClientRequests({
           </div>
           {!draft.open && dirty && <p className="muted" data-testid="draft-kept">An unsaved request draft is being kept. Resume it or discard it.</p>}
           {draft.open && (
-            <>
+            <fieldset disabled={creationStatus === "saving"} style={{ border: 0, padding: 0, margin: 0 }}>
               <div className="queue-filters">
                 <label>
                   Client
@@ -3011,10 +3304,10 @@ function ClientRequests({
               <div className="reset-actions">
                 <button className="secondary-button" onClick={() => (dirty ? setConfirmDiscard(true) : onDraftChange(emptyRequestDraft))}>Discard draft</button>
                 <button className="secondary-button" onClick={() => updateDraft({ open: false })}>Close (keep draft)</button>
-                <button className="secondary-button" disabled={!canSubmit} onClick={() => submitDraft("Draft")}>Save Draft</button>
-                <button className="primary-button" disabled={!canSubmit} onClick={() => submitDraft("Waiting for Client")}>Send Request <span>→</span></button>
+                <button className="secondary-button" disabled={!canSubmit || creationStatus === "uncertain" || creationStatus === "verify" || creationStatus === "conflict"} onClick={() => submitDraft("Draft")}>Save Draft</button>
+                <button className="primary-button" disabled={!canSubmit || creationStatus === "uncertain" || creationStatus === "verify" || creationStatus === "conflict"} onClick={() => submitDraft("Waiting for Client")}>Send Request <span>→</span></button>
               </div>
-            </>
+            </fieldset>
           )}
         </div>
       )}
@@ -3061,26 +3354,25 @@ function ClientRequests({
             {visibleDocuments.slice(0, 6).map((document) => (
               <div className="audit-log-row" key={document.id} data-testid="document-row">
                 <strong>{document.name}</strong>
-                <span>{document.type} · {document.date}</span>
-                <span>{document.reviewStatus}{document.matchStatus ? ` · ${document.matchStatus}` : ""}</span>
+                <span>{document.type} · {document.date || "No date provided"}</span>
+                <span>{document.reviewStatusRecorded === false ? "Review not specified" : document.reviewStatus}{document.matchStatus ? ` · ${document.matchStatus === "Matched" && readOnly ? "Match claim not verified" : document.matchStatus}` : ""}</span>
                 <button className="secondary-button" onClick={() => setOpenDocumentId(openDocumentId === document.id ? null : document.id)}>
                   {openDocumentId === document.id ? "Hide Document" : "View Document"}
                 </button>
               </div>
             ))}
-            {visibleDocuments.length === 0 && <p className="muted">No demo documents yet.</p>}
+            {visibleDocuments.length === 0 && <p className="muted">No document metadata in this scope.</p>}
           </div>
           {openDocument && (
             <div className="document-detail" data-testid="document-detail">
               <h3>{openDocument.name}</h3>
-              <p className="muted"><strong>Demo metadata only</strong> — no file was uploaded or stored.</p>
+              <p className="muted"><strong>Metadata only</strong> — no file was uploaded or stored.</p>
               <dl>
                 <dt>Type</dt><dd>{openDocument.type}</dd>
-                <dt>Date</dt><dd>{openDocument.date}</dd>
+                <dt>Date</dt><dd>{openDocument.date || "Not provided"}</dd>
                 {openDocument.vendor && <><dt>Vendor</dt><dd>{openDocument.vendor}</dd></>}
                 {openDocument.amount && <><dt>Amount</dt><dd>{openDocument.amount}</dd></>}
-                <dt>Review</dt><dd>{openDocument.reviewStatus}{openDocument.matchStatus ? ` · ${openDocument.matchStatus}` : ""}</dd>
-                <dt>Uploaded by</dt><dd>{openDocument.uploadedBy}</dd>
+                <dt>Review</dt><dd>{openDocument.reviewStatusRecorded === false ? "Not specified" : openDocument.reviewStatus}{openDocument.matchStatus ? ` · ${openDocument.matchStatus === "Matched" && readOnly ? "Match claim not verified" : openDocument.matchStatus}` : ""}</dd>
                 {openDocument.notes && <><dt>Notes</dt><dd>{openDocument.notes}</dd></>}
               </dl>
               {openDocumentRequest
@@ -3093,7 +3385,7 @@ function ClientRequests({
           <div className="panel-heading">
             <div>
               <h2>Demo activity history</h2>
-              <p className="muted">Temporary browser-session activity only.</p>
+              <p className="muted">{readOnly ? "Server activity history is not yet displayed." : "Temporary browser-session activity only."}</p>
             </div>
           </div>
           <div className="audit-log-list">
@@ -3104,15 +3396,15 @@ function ClientRequests({
                 {event.detail && <span>{event.detail}</span>}
               </div>
             ))}
-            {auditEvents.length === 0 && <p className="muted">No demo client portal activity recorded yet.</p>}
+            {!readOnly && auditEvents.length === 0 && <p className="muted">No demo client portal activity recorded yet.</p>}
           </div>
         </section>
       </div>
       {visibleRequests.length === 0 ? (
         <div className="empty-state">
           <span>{filtersActive ? "?" : "✓"}</span>
-          <h2>{filtersActive ? "No requests match these filters." : "You're all caught up."}</h2>
-          <p className="muted">{filtersActive ? "Try a different search or reset the filters." : mode === "client" ? "There are no requests for this simulated client right now." : "All client questions have been resolved."}</p>
+          <h2>{filtersActive ? "No requests match these filters." : "No requests found."}</h2>
+          <p className="muted">{filtersActive ? "Try a different search or reset the filters." : "There are no server requests in this scope."}</p>
         </div>
       ) : (
         <div className="request-card-grid">
@@ -3139,13 +3431,13 @@ function ClientRequests({
                   </span>
                 </div>
                 <p>{request.question}</p>
-                <small className="muted">{requestHasResponse(request) ? "Client has responded." : "Waiting for a response."} {docCount > 0 ? `${docCount} document(s) attached.` : ""}</small>
+                <small className="muted">{requestHasResponse(request) ? "Response recorded." : "Waiting for a response."} {docCount > 0 ? `${docCount} document(s) attached.` : ""}</small>
                 <small className="request-next" data-testid="request-next">Next: {step.text}</small>
                 <div className="reset-actions">
                   <button className={step.needsBookkeeper && mode === "bookkeeper" ? "primary-button" : "secondary-button"} onClick={() => onSelect(request)}>
-                    {mode === "client" ? "View Request" : step.action}
+                    {readOnly || mode === "client" ? "View Request" : step.action}
                   </button>
-                  {mode === "bookkeeper" && step.action !== "View Request" && (
+                  {!readOnly && mode === "bookkeeper" && step.action !== "View Request" && (
                     <button className="secondary-button" onClick={() => onSelect(request)}>View Request</button>
                   )}
                 </div>
@@ -3156,6 +3448,140 @@ function ClientRequests({
       )}
     </div>
   );
+}
+
+function DemoRequestActions({ request, role, draft, onDraft, busy, actionState, onStates, onRefresh, onSettled }: {
+  request: ClientRequest;
+  role: "bookkeeper" | "client";
+  draft: ReplyDraft;
+  onDraft: Dispatch<SetStateAction<Record<string, ReplyDraft>>>;
+  busy: RefObject<boolean>;
+  actionState?: RequestActionState;
+  onStates: Dispatch<SetStateAction<Record<string, RequestActionState>>>;
+  onRefresh: (request: ClientRequest) => Promise<import("../server/clientRequestStore").RequestDetails>;
+  onSettled: () => void;
+}) {
+  const [reloading, setReloading] = useState(false);
+  const [reviewed, setReviewed] = useState(false);
+  const setState = (state: RequestActionState) => onStates((current) => ({ ...current, [request.id]: state }));
+  const setDraft = (field: keyof ReplyDraft, value: string) => onDraft((current) => ({
+    ...current, [request.id]: { ...(current[request.id] ?? { response: "", followUp: "" }), [field]: value },
+  }));
+  const receipt = draft.receipt ?? { name: "", vendor: "", amount: "", date: "" };
+  const setReceipt = (field: keyof ReceiptDraft, value: string) => onDraft((current) => {
+    const previous = current[request.id] ?? { response: "", followUp: "" };
+    return { ...current, [request.id]: { ...previous, receipt: { ...(previous.receipt ?? { name: "", vendor: "", amount: "", date: "" }), [field]: value } } };
+  });
+  const blocked = actionState?.state === "saving" || actionState?.state === "conflict" || actionState?.state === "uncertain" || reloading;
+  const receiptBlocked = request.requestType === "Missing Receipt" || request.requestedDocumentType === "Receipt";
+  const reload = async () => {
+    if (busy.current) return;
+    busy.current = true;
+    setReloading(true);
+    try {
+      await onRefresh(request);
+      if (actionState?.state === "uncertain") {
+        setReviewed(true);
+        setState({ state: "uncertain", message: "Request reloaded. Review its status and message history before allowing another submission." });
+      } else {
+        setState({ state: "error", message: "Request reloaded. Your unsent text is preserved; review it before retrying." });
+      }
+    } catch (error) {
+      setState({ state: actionState?.state === "uncertain" ? "uncertain" : "conflict", message: `Reload failed: ${error instanceof Error ? error.message : "Unknown error."}` });
+    } finally {
+      busy.current = false;
+      setReloading(false);
+    }
+  };
+  const perform = async (change: { kind: "message"; field: "response" | "followUp"; text: string; category?: string } | { kind: "status"; status: "Completed" | "Waiting for Client" } | { kind: "receipt"; receipt: ReceiptDraft }) => {
+    if (busy.current || blocked || !request.clientId || !request.version) return;
+    busy.current = true;
+    setReviewed(false);
+    setState({ state: "saving", message: "Saving and verifying request..." });
+    let confirmed = false;
+    let mayHaveChanged = false;
+    try {
+      const scope = { source: "demo" as const, clientId: request.clientId };
+      const saved = change.kind === "message"
+        ? await clientRequestService.addMessage(scope, request.id, request.version, {
+          sender: change.field === "response" ? "Simulated Client" : "Bookkeeper",
+          message: change.text.trim(), responseCategory: change.category,
+        })
+        : change.kind === "status"
+          ? await clientRequestService.setStatus(scope, request.id, request.version, change.status)
+          : await clientRequestService.addDocument(scope, request.id, request.version, {
+            name: change.receipt.name.trim(), type: "Receipt", vendor: change.receipt.vendor.trim(), amount: change.receipt.amount.trim(), date: change.receipt.date,
+            notes: "Simulated receipt metadata only; no file was uploaded.", reviewStatus: "Pending Review", matchStatus: "Unmatched",
+            relatedTransactionId: request.relatedTransactionId,
+          });
+      confirmed = true;
+      const fresh = await onRefresh(request);
+      const savedMessage = change.kind === "message" ? saved.messages.find((item) => item.requestVersion === saved.request.version) : undefined;
+      const savedReceipt = change.kind === "receipt" ? saved.documents.find((item) => item.requestVersion === saved.request.version) : undefined;
+      if (fresh.request.version !== saved.request.version || fresh.request.status !== saved.request.status
+        || (savedMessage && !fresh.messages.some((item) => item.id === savedMessage.id && item.message === savedMessage.message && item.sender === savedMessage.sender))
+        || (change.kind === "receipt" && (!savedReceipt || !fresh.documents.some((item) => item.id === savedReceipt.id
+          && item.type === "Receipt" && item.name === change.receipt.name.trim() && item.vendor === change.receipt.vendor.trim()
+          && item.amount === change.receipt.amount.trim() && item.date === change.receipt.date && item.matchStatus === "Unmatched"
+          && item.reviewStatus === "Pending Review" && item.notes === "Simulated receipt metadata only; no file was uploaded."
+          && item.relatedTransactionId === request.relatedTransactionId)))) {
+        throw new Error("The request changed before verification.");
+      }
+      if (change.kind === "message") onDraft((current) => {
+        const existing = current[request.id];
+        if (!existing || existing[change.field] !== change.text) return current;
+        return { ...current, [request.id]: { ...existing, [change.field]: "" } };
+      });
+      if (change.kind === "receipt") onDraft((current) => {
+        const existing = current[request.id];
+        if (!existing?.receipt || Object.keys(change.receipt).some((key) => existing.receipt?.[key as keyof ReceiptDraft] !== change.receipt[key as keyof ReceiptDraft])) return current;
+        return { ...current, [request.id]: { ...existing, receipt: undefined } };
+      });
+      setState({ state: "saved", message: change.kind === "message" ? "Message saved to the server. No real message was sent." : change.kind === "receipt" ? "Simulated receipt metadata saved. No file was uploaded." : change.status === "Completed" ? "Request completed on the server." : "Request reopened on the server." });
+      mayHaveChanged = true;
+    } catch (error) {
+      const rejected = !confirmed && error instanceof ClientRequestApiError && error.status !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408;
+      const conflict = rejected && error.status === 409;
+      setState({ state: conflict ? "conflict" : rejected ? "error" : "uncertain",
+        message: conflict ? "This request changed in another session. Reload before retrying; your text is preserved."
+          : rejected ? `Request not saved: ${error.message}` : "The change could not be verified and may already have been saved. Reload and review before trying again." });
+    } finally {
+      busy.current = false;
+      if (mayHaveChanged) onSettled();
+    }
+  };
+  return <section className="panel portal-compose" aria-label="Server request actions">
+    <h2>{role === "client" ? "Simulated client response" : "Request actions"}</h2>
+    <p className="muted">Demo simulation only. No real message or file is sent. Receipt matching remains unavailable.</p>
+    {actionState && <div role={actionState.state === "saved" || actionState.state === "saving" ? "status" : "alert"} className="data-state-message">
+      <p>{actionState.message}</p>
+      {(actionState.state === "conflict" || actionState.state === "uncertain") && <button className="secondary-button" disabled={reloading} onClick={() => void reload()}>Reload request</button>}
+      {actionState.state === "uncertain" && reviewed && <button className="secondary-button" onClick={() => setState({ state: "error", message: "Review complete. Your unsent text is preserved." })}>I reviewed the request; allow another attempt</button>}
+    </div>}
+    {role === "client" && request.status !== "Completed" && request.status !== "Draft" && <>
+      <p className="muted">Quick response suggestions:</p>
+      <div className="reset-actions">{["Materials", "Equipment", "Office Supplies", "Utilities", "Meals", "Travel", "Other"].map((answer) =>
+        <button className="secondary-button" key={answer} disabled={blocked} onClick={() => setDraft("response", answer)}>{answer}</button>)}</div>
+      <label>Simulated response<textarea value={draft.response} onChange={(event) => setDraft("response", event.target.value)} /></label>
+      <button className="primary-button" disabled={blocked || !draft.response.trim()} onClick={() => void perform({ kind: "message", field: "response", text: draft.response, category: ["Materials", "Equipment", "Office Supplies", "Utilities", "Meals", "Travel", "Other"].includes(draft.response) ? draft.response : undefined })}>Send simulated response</button>
+      {receiptBlocked && <div className="portal-compose">
+        <h3>Simulated receipt metadata</h3>
+        <p className="muted">Metadata only; no file is uploaded or stored. Receipt matching is not yet available.</p>
+        <label>Receipt name<input value={receipt.name} onChange={(event) => setReceipt("name", event.target.value)} /></label>
+        <label>Receipt vendor<input value={receipt.vendor} onChange={(event) => setReceipt("vendor", event.target.value)} /></label>
+        <label>Receipt amount<input value={receipt.amount} onChange={(event) => setReceipt("amount", event.target.value)} /></label>
+        <label>Receipt date<input type="date" value={receipt.date} onChange={(event) => setReceipt("date", event.target.value)} /></label>
+        <button className="secondary-button" disabled={blocked || !receipt.name.trim() || !receipt.vendor.trim() || !/^\d+(?:\.\d{1,2})?$/.test(receipt.amount.trim()) || !receipt.date} onClick={() => void perform({ kind: "receipt", receipt })}>Save simulated receipt metadata</button>
+      </div>}
+    </>}
+    {role === "bookkeeper" && request.status !== "Completed" && request.status !== "Draft" && <>
+      <label>Follow-up message<textarea value={draft.followUp} onChange={(event) => setDraft("followUp", event.target.value)} /></label>
+      <button className="secondary-button" disabled={blocked || !draft.followUp.trim()} onClick={() => void perform({ kind: "message", field: "followUp", text: draft.followUp })}>Send Follow-Up</button>
+      {receiptBlocked && <p className="muted">This receipt request cannot be completed here until receipt matching is connected and verified.</p>}
+      <button className="primary-button" disabled={blocked || receiptBlocked} onClick={() => void perform({ kind: "status", status: "Completed" })}>Complete Request</button>
+    </>}
+    {role === "bookkeeper" && request.status === "Completed" && <button className="secondary-button" disabled={blocked} onClick={() => void perform({ kind: "status", status: "Waiting for Client" })}>Reopen Request</button>}
+  </section>;
 }
 
 function ClientRequestDetail({
@@ -3174,6 +3600,19 @@ function ClientRequestDetail({
   onApproveRequest,
   onRejectRequest,
   onMatchReceipt,
+  readOnly = false,
+  creationStatus = "idle",
+  creationMessage,
+  onSendSavedDraft,
+  onReviewCreation,
+  onAcknowledgeCreation,
+  replyDrafts,
+  onReplyDraftChange,
+  actionBusy,
+  actionStates,
+  onActionStates,
+  onActionSettled,
+  onRefreshServerRequest,
 }: {
   source: AccountSource;
   role: "bookkeeper" | "client";
@@ -3190,6 +3629,19 @@ function ClientRequestDetail({
   onApproveRequest: (request: ClientRequest, message: string) => void;
   onRejectRequest: (request: ClientRequest, message: string) => void;
   onMatchReceipt: (request: ClientRequest, documentId: string, transactionId: string) => void;
+  readOnly?: boolean;
+  creationStatus?: "idle" | "saving" | "error" | "conflict" | "uncertain" | "verify" | "saved";
+  creationMessage?: string;
+  onSendSavedDraft?: (request: ClientRequest) => Promise<void>;
+  onReviewCreation?: () => void;
+  onAcknowledgeCreation?: () => void;
+  replyDrafts: Record<string, ReplyDraft>;
+  onReplyDraftChange: Dispatch<SetStateAction<Record<string, ReplyDraft>>>;
+  actionBusy: RefObject<boolean>;
+  actionStates: Record<string, RequestActionState>;
+  onActionStates: Dispatch<SetStateAction<Record<string, RequestActionState>>>;
+  onActionSettled: () => void;
+  onRefreshServerRequest?: (request: ClientRequest) => Promise<import("../server/clientRequestStore").RequestDetails>;
 }) {
   const answers = ["Materials", "Equipment", "Office Supplies", "Utilities", "Meals", "Travel", "Other"];
   const [applyConfirmation, setApplyConfirmation] = useState(false);
@@ -3209,9 +3661,31 @@ function ClientRequestDetail({
       <button className="back-button" onClick={onBack}>
         ← All requests
       </button>
+      {readOnly && source !== "demo" && <p role="status" className="data-state-message">QuickBooks request changes are unavailable. No QuickBooks transaction will be changed.</p>}
+      {creationStatus === "saving" && <p role="status">Saving and verifying request...</p>}
+      {creationMessage && <div role={creationStatus === "saved" ? "status" : "alert"} className="data-state-message">
+        <p>{creationMessage}</p>
+        {(creationStatus === "error" || creationStatus === "conflict" || creationStatus === "uncertain") && <button className="secondary-button" onClick={onReviewCreation}>Reload requests</button>}
+        {creationStatus === "uncertain" && <button className="secondary-button" onClick={onAcknowledgeCreation}>I checked the server records; allow another submission</button>}
+      </div>}
+      {readOnly && source === "demo" && role === "bookkeeper" && request.status === "Draft" && <button className="primary-button"
+        disabled={creationStatus === "saving" || creationStatus === "conflict" || creationStatus === "uncertain" || creationStatus === "verify"}
+        onClick={() => void onSendSavedDraft?.(request)}>Send saved draft</button>}
+      {readOnly && source === "demo" && onRefreshServerRequest && <DemoRequestActions
+        key={request.id}
+        request={request}
+        role={role}
+        draft={replyDrafts[request.id] ?? { response: "", followUp: "" }}
+        onDraft={onReplyDraftChange}
+        busy={actionBusy}
+        actionState={actionStates[request.id]}
+        onStates={onActionStates}
+        onRefresh={onRefreshServerRequest}
+        onSettled={onActionSettled}
+      />}
       <section className="review-header">
         <div>
-          <p className="eyebrow">{role === "client" ? "SIMULATED CLIENT PORTAL" : "CLIENT REQUEST"} · <ClientName upper /></p>
+          <p className="eyebrow">{role === "client" ? "SIMULATED CLIENT PORTAL" : "CLIENT REQUEST"} · {request.client}</p>
           <h2>{request.relatedTransaction || request.requestType}</h2>
           <p className="muted">
             {request.requestType} · Created {request.dateCreated}{request.relatedAmount ? ` · ${request.relatedAmount}` : ""}{request.dueDate ? ` · due ${formatDueDate(request.dueDate)}` : ""}{due ? ` (${due.label})` : ""}
@@ -3223,6 +3697,7 @@ function ClientRequestDetail({
           {request.status}
         </span>
       </section>
+      <fieldset disabled={readOnly} style={{ border: 0, padding: 0, margin: 0 }}>
       <section className="request-detail-layout">
         <div className="panel request-question">
           <h2>Question for the client</h2>
@@ -3240,7 +3715,7 @@ function ClientRequestDetail({
           </div>
           {request.answer ? (
             <div className="answer-box">
-              <small>Latest client answer</small>
+              <small>Latest recorded response</small>
               <strong>{request.answer}</strong>
             </div>
           ) : null}
@@ -3284,10 +3759,10 @@ function ClientRequestDetail({
                 </label>
                 <label>
                   Note to bookkeeper
-                  <textarea value={reviewNote} onChange={(event) => setReviewNote(event.target.value)} placeholder="Uploading this statement for review." />
+                  <textarea value={reviewNote} onChange={(event) => setReviewNote(event.target.value)} placeholder="Adding statement metadata for review." />
                 </label>
                 <div className="reset-actions">
-                  <button className="secondary-button" onClick={() => { onSubmitDocument(request, fixtureId, reviewNote.trim()); setReviewNote(""); }}>Upload simulated document</button>
+                  <button className="secondary-button" onClick={() => { onSubmitDocument(request, fixtureId, reviewNote.trim()); setReviewNote(""); }}>Add simulated document metadata</button>
                 </div>
               </div>
               )}
@@ -3323,13 +3798,13 @@ function ClientRequestDetail({
               {requestDocuments.map((document) => (
                 <div className="audit-log-row" key={document.id}>
                   <strong>{document.name}</strong>
-                  <span>{document.type} · {document.reviewStatus}{document.matchStatus ? ` · ${document.matchStatus}` : ""}</span>
-                  <span>{document.notes || "Demo fixture metadata only."}</span>
+                  <span>{document.type} · {document.reviewStatusRecorded === false ? "Review not specified" : document.reviewStatus}{document.matchStatus ? ` · ${document.matchStatus === "Matched" && readOnly ? "Match claim not verified" : document.matchStatus}` : ""}</span>
+                  <span>{document.notes || "Document metadata only."}</span>
                 </div>
               ))}
             </div>
           )}
-          {receiptDocuments.map((document) => {
+          {!readOnly && receiptDocuments.map((document) => {
             const candidates = receiptMatchCandidates(document, transactions).slice(0, 3);
             return (
               <div className="confirmation-box" key={document.id}>
@@ -3385,6 +3860,7 @@ function ClientRequestDetail({
           )}
         </div>
       </section>
+      </fieldset>
     </div>
   );
 }
@@ -3650,6 +4126,7 @@ function InvoiceDetail({
           {!readOnly && (
             <button
               className="secondary-button"
+              disabled
               onClick={() =>
                 onAskClient(
                   "When can we expect payment for this invoice?",
@@ -3661,6 +4138,7 @@ function InvoiceDetail({
               Ask Client About Invoice <span>→</span>
             </button>
           )}
+          {!readOnly && <p className="muted">Client request creation is temporarily unavailable while server-backed editing is being connected.</p>}
         </div>
       </section>
     </div>
@@ -3941,6 +4419,7 @@ function BillDetail({
           {!readOnly && (
             <button
               className="secondary-button"
+              disabled
               onClick={() =>
                 onAskClient(
                   "Can you clarify this bill?",
@@ -3952,6 +4431,7 @@ function BillDetail({
               Ask Client <span>→</span>
             </button>
           )}
+          {!readOnly && <p className="muted">Client request creation is temporarily unavailable while server-backed editing is being connected.</p>}
         </div>
       </section>
     </div>
@@ -4484,9 +4964,10 @@ function TransactionReview({
           {savedCount > 0 && next && <button className="primary-button" onClick={() => onSelect(next)}>Open next transaction needing review <span>→</span></button>}
           {savedCount > 0 && !next && queue.every((item) => item.id === transaction.id) && !needsAttention(transaction) && <div className="data-state-message" role="status">No more transactions need review in this view.</div>}
           {showRequestComposer && <div className="confirmation-box"><strong>Ask the client</strong><textarea value={question} onChange={(event) => setQuestion(event.target.value)} /><div><button className="secondary-button" onClick={() => setShowRequestComposer(false)}>Cancel</button><button className="primary-button" onClick={() => { onCreateQuickBooksRequest(transaction, question); setShowRequestComposer(false); }}>Save Request</button></div></div>}
-          <button className="secondary-button" onClick={requestInformation}>
+          <button className="secondary-button" disabled onClick={requestInformation}>
             Request More Information <span>→</span>
           </button>
+          <p className="muted">Client request creation is temporarily unavailable while server-backed editing is being connected.</p>
         </div>
       </section>
     </div>

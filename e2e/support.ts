@@ -14,6 +14,8 @@ import { MemoryDemoPaymentStore } from '../server/demoPaymentStore'
 import { createDemoWorkpaperRouter } from '../server/demoWorkpapers'
 import { createAutomationRuleRouter } from '../server/automationRules'
 import { MemoryAutomationRuleStore } from '../server/automationRuleStore'
+import { createClientRequestRouter } from '../server/clientRequests'
+import { MemoryClientRequestStore } from '../server/clientRequestStore'
 import { MemoryDemoWorkpaperStore } from '../server/demoWorkpaperStore'
 import { MemoryMonthEndStore } from '../server/monthEndStore'
 import type { ReconciliationStore } from '../server/reconciliationStore'
@@ -25,6 +27,28 @@ import { previousFrom, summarizeResult, validateCompletion, type Completeness, t
  * recorded in-memory stand-in. No real credentials or accounting data are involved.
  */
 export const CSRF_TOKEN = 'csrf-e2e-token'
+export class FakeClientRequests {
+  readonly store = new MemoryClientRequestStore()
+  readonly app = express()
+  failLoads = false
+  reads: string[] = []
+  writes: string[] = []
+  constructor() {
+    this.app.use(express.json())
+    this.app.use('/demo', createClientRequestRouter('demo', this.store))
+    this.app.use('/quickbooks', createClientRequestRouter('quickbooks', this.store))
+  }
+  async handle(method: string, path: string, body: unknown, csrf?: string) {
+    if (method === 'GET') this.reads.push(path)
+    else this.writes.push(path)
+    if (method !== 'GET' && csrf !== CSRF_TOKEN) return { status: 403, json: { error: 'Invalid CSRF token.' } }
+    if (this.failLoads) return { status: 503, json: { error: 'Client request server unavailable.' } }
+    const agent = request(this.app)
+    const test = method === 'GET' ? agent.get(path) : method === 'POST' ? agent.post(path) : method === 'PUT' ? agent.put(path) : agent.patch(path)
+    const response = method === 'GET' ? await test : await test.send((body ?? {}) as object)
+    return { status: response.status, json: response.body }
+  }
+}
 export class FakeAutomation {
   readonly store = new MemoryAutomationRuleStore()
   readonly app = express()
@@ -240,7 +264,7 @@ export class FakeDemoReset {
   }
 }
 
-export async function mockApp(page: Page, options: { authenticated?: boolean; devBypass?: boolean; quickBooks?: FakeQuickBooks; reconciliations?: FakeReconciliations; monthEnd?: FakeMonthEnd; demoEntries?: FakeDemoEntries; demoJournals?: FakeDemoJournals; demoPayments?: FakeDemoPayments; demoWorkpapers?: FakeDemoWorkpapers; demoReset?: FakeDemoReset; automation?: FakeAutomation; beforeDemoResetSeed?: () => void } = {}) {
+export async function mockApp(page: Page, options: { authenticated?: boolean; devBypass?: boolean; quickBooks?: FakeQuickBooks; reconciliations?: FakeReconciliations; monthEnd?: FakeMonthEnd; demoEntries?: FakeDemoEntries; demoJournals?: FakeDemoJournals; demoPayments?: FakeDemoPayments; demoWorkpapers?: FakeDemoWorkpapers; demoReset?: FakeDemoReset; automation?: FakeAutomation; clientRequests?: FakeClientRequests; beforeDemoResetSeed?: () => void } = {}) {
   const quickBooks = options.quickBooks ?? new FakeQuickBooks()
   const reconciliations = options.reconciliations ?? new FakeReconciliations()
   reconciliations.register = () => quickBooks.register
@@ -252,6 +276,7 @@ export async function mockApp(page: Page, options: { authenticated?: boolean; de
   const demoReset = options.demoReset ?? new FakeDemoReset({ demoEntries, demoJournals, demoPayments, demoWorkpapers, reconciliations, monthEnd }, options.beforeDemoResetSeed)
   const reviewDecisions = new FakeReviewDecisions()
   const automation = options.automation ?? new FakeAutomation()
+  const clientRequests = options.clientRequests ?? new FakeClientRequests()
   const unexpected: string[] = []
   const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
   await page.clock.setFixedTime(new Date(`${TODAY}T12:00:00Z`))
@@ -269,6 +294,13 @@ export async function mockApp(page: Page, options: { authenticated?: boolean; de
     if (options.authenticated === false || (options.devBypass && path.startsWith('/quickbooks/'))) return json(route, { error: 'Authentication required.' }, 401)
     const method = route.request().method()
     const result = await automation.handle(method, path, method === 'GET' ? undefined : route.request().postDataJSON(), route.request().headers()['x-csrf-token'])
+    return json(route, result.json, result.status)
+  })
+  await page.route('**/api/client-requests/**', async (route) => {
+    const path = new URL(route.request().url()).pathname.replace(/^\/api\/client-requests/, '')
+    if (options.authenticated === false || (options.devBypass && path.startsWith('/quickbooks/'))) return json(route, { error: 'Authentication required.' }, 401)
+    const method = route.request().method()
+    const result = await clientRequests.handle(method, path, method === 'GET' ? undefined : route.request().postDataJSON(), route.request().headers()['x-csrf-token'])
     return json(route, result.json, result.status)
   })
   await page.route('**/api/review-decisions/demo', async (route) => {

@@ -31,6 +31,9 @@ import { createReviewDecisionRouter } from './reviewDecisions.js'
 import { MemoryReviewDecisionStore, type ReviewDecisionStore } from './reviewDecisionStore.js'
 import { MemoryAutomationRuleStore, type AutomationRuleStore } from './automationRuleStore.js'
 import { createAutomationRuleRouter } from './automationRules.js'
+import { MemoryClientRequestStore, type ClientRequestStore } from './clientRequestStore.js'
+import { createClientRequestRouter } from './clientRequests.js'
+import { createDemoTransactionRegistryRouter } from './transactionRegistry.js'
 import type { QuickBooksReportKey } from './quickbooks.js'
 import { isValidIsoDate } from '../shared/period.js'
 
@@ -63,6 +66,7 @@ export type AppDependencies = {
   demoResetRepository?: DemoResetRepository
   reviewDecisionStore?: ReviewDecisionStore
   automationRuleStore?: AutomationRuleStore
+  clientRequestStore?: ClientRequestStore
   now?: () => number
 }
 
@@ -277,6 +281,13 @@ export function createApp(dependencies: AppDependencies) {
   const demoEntryStore = dependencies.demoEntryStore ?? new MemoryDemoEntryStore()
   const demoJournalStore = dependencies.demoJournalStore ?? new MemoryDemoJournalStore()
   const demoPaymentStore = dependencies.demoPaymentStore ?? new MemoryDemoPaymentStore()
+  app.use('/api/transaction-registry/demo', requireDemoAuth, requireCsrf, createDemoTransactionRegistryRouter(demoEntryStore, demoPaymentStore))
+  app.use('/api/transaction-registry/quickbooks', requireAuth, requireCsrf, (_request, response) => {
+    response.status(501).json({ error: 'QuickBooks registry lookup is not supported. Use the existing authenticated QuickBooks integration.' })
+  })
+  app.use('/api/transaction-registry', requireDemoAuth, requireCsrf, (_request, response) => {
+    response.status(400).json({ error: 'Unsupported transaction registry source or operation.' })
+  })
   const demoWorkpaperStore = dependencies.demoWorkpaperStore ?? new MemoryDemoWorkpaperStore()
   app.use('/api/demo-entries', requireDemoAuth, requireCsrf, createDemoEntryRouter({ store: demoEntryStore, reconciliations: reconciliationStore, monthEnd: monthEndStore, now }))
   app.use('/api/demo-journals', requireDemoAuth, requireCsrf, createDemoJournalRouter({ store: demoJournalStore, monthEnd: monthEndStore, now }))
@@ -290,6 +301,9 @@ export function createApp(dependencies: AppDependencies) {
   const automationRuleStore = dependencies.automationRuleStore ?? new MemoryAutomationRuleStore()
   app.use('/api/automation/demo', requireDemoAuth, requireCsrf, createAutomationRuleRouter('demo', automationRuleStore))
   app.use('/api/automation/quickbooks', requireAuth, requireCsrf, createAutomationRuleRouter('quickbooks', automationRuleStore))
+  const clientRequestStore = dependencies.clientRequestStore ?? new MemoryClientRequestStore()
+  app.use('/api/client-requests/demo', requireDemoAuth, requireCsrf, createClientRequestRouter('demo', clientRequestStore))
+  app.use('/api/client-requests/quickbooks', requireAuth, requireCsrf, createClientRequestRouter('quickbooks', clientRequestStore))
 
   const fail = (response: Response, error: unknown, fallback: string) =>
     response.status(400).json({ error: error instanceof Error ? error.message : fallback })
