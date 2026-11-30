@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
 import { mockApp } from './support'
 
 const nav = (page: Page, name: RegExp) => page.locator('nav.main-nav').getByRole('button', { name })
@@ -10,6 +11,113 @@ async function openWorkspace(page: Page) {
 }
 
 test.describe('Phase 7: smart bookkeeping automation', () => {
+  test('persists CRUD across reloads, isolates clients, and recovers from save failure', async ({ page }) => {
+    const { automation } = await mockApp(page)
+    await page.goto('./')
+    await nav(page, /Settings/).click()
+    await page.getByRole('tab', { name: 'Automation Rules' }).click()
+    await expect(page.getByRole('button', { name: 'Create rule' })).toBeEnabled()
+    await page.getByLabel('Rule name').fill('Server coffee')
+    await page.getByLabel('Vendor / payee contains').fill('Coffee')
+    automation.failNext = true
+    await page.getByRole('button', { name: 'Create rule' }).click()
+    await expect(page.getByRole('alert')).toContainText('Automation server unavailable')
+    await expect(page.getByTestId('rules-list')).not.toContainText('Server coffee')
+    await expect(page.getByLabel('Rule name')).toHaveValue('Server coffee')
+    await page.getByRole('button', { name: 'Reload Rules' }).click()
+    await page.getByRole('button', { name: 'Create rule' }).click()
+    let row = page.getByTestId('rule-row').filter({ hasText: 'Server coffee' })
+    await expect(row).toBeVisible()
+    await row.getByRole('button', { name: 'Disable' }).click()
+    await expect(row).toContainText('Disabled')
+    await row.getByRole('button', { name: 'Enable' }).click()
+    await expect(row).toContainText('Enabled')
+    await row.getByRole('button', { name: 'Edit' }).click()
+    await page.getByLabel('Rule name').fill('Server coffee edited')
+    await page.getByRole('button', { name: 'Save rule' }).click()
+    row = page.getByTestId('rule-row').filter({ hasText: 'Server coffee edited' })
+    await expect(row).toBeVisible()
+    await page.reload()
+    await nav(page, /Settings/).click()
+    await page.getByRole('tab', { name: 'Automation Rules' }).click()
+    await expect(row).toBeVisible()
+    await page.locator('label.client-switcher select').selectOption({ label: 'Green Leaf Landscaping' })
+    await page.getByRole('tab', { name: 'Automation Rules' }).click()
+    await expect(page.getByRole('button', { name: 'Create rule' })).toBeEnabled()
+    await expect(row).toHaveCount(0)
+    await page.locator('label.client-switcher select').selectOption({ label: 'ABC Plumbing' })
+    await page.getByRole('tab', { name: 'Automation Rules' }).click()
+    await expect(row).toBeVisible()
+    await row.getByRole('button', { name: 'Delete' }).click()
+    await expect(row).toHaveCount(0)
+    await page.reload()
+    await nav(page, /Settings/).click()
+    await page.getByRole('tab', { name: 'Automation Rules' }).click()
+    await expect(page.getByRole('button', { name: 'Create rule' })).toBeEnabled()
+    await expect(row).toHaveCount(0)
+  })
+
+  test('keeps stale edits until explicitly rebased after a conflict', async ({ page }) => {
+    const { automation } = await mockApp(page)
+    await page.goto('./')
+    await nav(page, /Settings/).click()
+    await page.getByRole('tab', { name: 'Automation Rules' }).click()
+    await expect(page.getByRole('button', { name: 'Create rule' })).toBeEnabled()
+    const row = page.getByTestId('rule-row').first()
+    await row.getByRole('button', { name: 'Edit' }).click()
+    await page.getByLabel('Rule name').fill('My unsaved edit')
+    const scope = { source: 'demo' as const, clientId: 'abc-plumbing' }
+    const [existing] = await automation.store.list(scope)
+    await automation.store.change(scope, existing.id, existing.version, { kind: 'enable', enabled: !existing.enabled }, {})
+    await page.getByRole('button', { name: 'Save rule' }).click()
+    await expect(page.getByRole('alert')).toContainText('changed elsewhere')
+    await expect(page.getByLabel('Rule name')).toHaveValue('My unsaved edit')
+    await page.getByRole('button', { name: 'Reload Rules' }).click()
+    await expect(page.getByLabel('Rule name')).toHaveValue('My unsaved edit')
+    await page.getByRole('button', { name: 'Use latest version for my edits' }).click()
+    await page.getByRole('button', { name: 'Save rule' }).click()
+    await expect(page.getByTestId('rules-list')).toContainText('My unsaved edit')
+  })
+
+  test('shows a load failure and recovers when rules are reloaded', async ({ page }) => {
+    await mockApp(page)
+    let unavailable = true
+    await page.route('**/api/automation/demo/*/rules', (route) =>
+      unavailable ? route.fulfill({ status: 503, json: { error: 'Automation server unavailable.' } }) : route.fallback())
+    await page.goto('./')
+    await nav(page, /Settings/).click()
+    await page.getByRole('tab', { name: 'Automation Rules' }).click()
+    await expect(page.getByRole('alert')).toContainText('Automation server unavailable')
+    await expect(page.getByRole('button', { name: 'Create rule' })).toBeDisabled()
+    unavailable = false
+    await page.getByRole('button', { name: 'Reload Rules' }).click()
+    await expect(page.getByRole('button', { name: 'Create rule' })).toBeEnabled()
+    await expect(page.getByTestId('rules-list').getByTestId('rule-row').first()).toBeVisible()
+  })
+
+  test('exports legacy browser data without importing it', async ({ page }) => {
+    await mockApp(page)
+    await page.addInitScript(() => {
+      localStorage.setItem('ledgerops-automation-rules-v1', '[{"name":"Legacy only"}]')
+      localStorage.setItem('ledgerops-automation-audit-v1', '[{"summary":"Legacy activity"}]')
+    })
+    await page.goto('./')
+    await nav(page, /Settings/).click()
+    await page.getByRole('tab', { name: 'Automation Rules' }).click()
+    await expect(page.getByRole('button', { name: 'Create rule' })).toBeEnabled()
+    await expect(page.getByTestId('rules-list')).not.toContainText('Legacy only')
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export Legacy Rules' }).click()])
+    const exported = JSON.parse(await readFile((await download.path())!, 'utf8'))
+    expect(exported).toMatchObject({ format: 'ledgerops-legacy-browser-automation', rulesRaw: '[{"name":"Legacy only"}]', activityRaw: '[{"summary":"Legacy activity"}]' })
+    expect(await page.evaluate(() => localStorage.getItem('ledgerops-automation-rules-v1'))).toBe('[{"name":"Legacy only"}]')
+  })
+
+  test('development bypass does not authorize QuickBooks automation', async ({ page }) => {
+    await mockApp(page, { devBypass: true })
+    await page.goto('./')
+    const status = await page.evaluate(async () => (await fetch('/api/automation/quickbooks/quickbooks-sandbox/rules')).status)
+    expect(status).toBe(401)
+  })
   test('creates a client-scoped rule, previews its matches, and applies the approved suggestion', async ({ page }) => {
     await openWorkspace(page)
     await nav(page, /Settings/).click()

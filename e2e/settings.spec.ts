@@ -167,7 +167,7 @@ test.describe('Phase 10: Demo data, storage and history', () => {
     await openSettings(page)
     await tab(page, 'Activity & History').click()
     await expect(page.getByTestId('history-audit')).toContainText('This session only')
-    await expect(page.getByTestId('history-automation')).toContainText('Saved in this browser only')
+    await expect(page.getByTestId('history-automation')).toContainText('Server memory only')
     await expect(page.getByTestId('history-recurring')).toContainText('Calculated from current transactions')
   })
 })

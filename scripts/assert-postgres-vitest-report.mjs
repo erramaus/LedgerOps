@@ -77,6 +77,7 @@ for (const title of reviewStoreTests) {
 const migrationTests = [
   'keeps production readiness checks read-only when migration history is absent',
   'creates the baseline schema on an empty schema and is idempotent',
+  'upgrades migrations 001 and 002 to 003 without changing existing records',
   'diagnoses a SQL failure with its migration and SQLSTATE, then rolls back',
   'rolls back successful diagnostic migration execution without creating tables',
   'detects an altered checksum for an already-applied migration without changing the schema',
@@ -98,4 +99,18 @@ for (const title of migrationTests) {
   }
 }
 
-console.log(`Verified ${report.numPassedTests} PostgreSQL storage, migration, and review-decision tests passed with no skips.`)
+for (const title of [
+  'migrates, seeds once, persists scoped rules and guards immutable activity',
+  'refuses pre-existing incompatible automation tables without changing them',
+  'rolls back a rule write if its activity cannot be recorded',
+]) {
+  if (!assertions.some((test) =>
+    test.status === 'passed'
+    && test.ancestorTitles?.includes('PostgreSQL automation rule storage')
+    && test.title === title)) {
+    console.error(`Required PostgreSQL automation rule test did not pass: ${title}.`)
+    process.exit(1)
+  }
+}
+
+console.log(`Verified ${report.numPassedTests} PostgreSQL storage, migration, review-decision, and automation tests passed with no skips.`)

@@ -29,6 +29,8 @@ import { MemoryDemoWorkpaperStore, type DemoWorkpaperStore } from './demoWorkpap
 import { createDemoResetRouter, MemoryDemoResetRepository, type DemoResetRepository } from './demoReset.js'
 import { createReviewDecisionRouter } from './reviewDecisions.js'
 import { MemoryReviewDecisionStore, type ReviewDecisionStore } from './reviewDecisionStore.js'
+import { MemoryAutomationRuleStore, type AutomationRuleStore } from './automationRuleStore.js'
+import { createAutomationRuleRouter } from './automationRules.js'
 import type { QuickBooksReportKey } from './quickbooks.js'
 import { isValidIsoDate } from '../shared/period.js'
 
@@ -60,6 +62,7 @@ export type AppDependencies = {
   demoWorkpaperStore?: DemoWorkpaperStore
   demoResetRepository?: DemoResetRepository
   reviewDecisionStore?: ReviewDecisionStore
+  automationRuleStore?: AutomationRuleStore
   now?: () => number
 }
 
@@ -284,6 +287,9 @@ export function createApp(dependencies: AppDependencies) {
   const reviewDecisionStore = dependencies.reviewDecisionStore ?? new MemoryReviewDecisionStore()
   app.use('/api/review-decisions/demo', requireDemoAuth, requireCsrf, createReviewDecisionRouter({ source: 'demo', store: reviewDecisionStore, now }))
   app.use('/api/review-decisions/quickbooks', requireAuth, requireCsrf, createReviewDecisionRouter({ source: 'quickbooks', store: reviewDecisionStore, now }))
+  const automationRuleStore = dependencies.automationRuleStore ?? new MemoryAutomationRuleStore()
+  app.use('/api/automation/demo', requireDemoAuth, requireCsrf, createAutomationRuleRouter('demo', automationRuleStore))
+  app.use('/api/automation/quickbooks', requireAuth, requireCsrf, createAutomationRuleRouter('quickbooks', automationRuleStore))
 
   const fail = (response: Response, error: unknown, fallback: string) =>
     response.status(400).json({ error: error instanceof Error ? error.message : fallback })

@@ -8,6 +8,8 @@ const allowedFiles = [
   'postgresReportSanitizer.test.ts',
   'reviewDecisionStore.test.ts',
   'reviewDecisions.test.ts',
+  'automationRuleStore.test.ts',
+  'automationRules.test.ts',
 ]
 const allowedStatuses = new Set(['passed', 'failed', 'pending', 'skipped', 'todo'])
 

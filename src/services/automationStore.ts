@@ -37,6 +37,25 @@ const RULES_KEY = 'ledgerops-automation-rules-v1'
 const AUDIT_KEY = 'ledgerops-automation-audit-v1'
 const RECURRING_KEY = 'ledgerops-recurring-decisions-v1'
 
+export function legacyAutomationExport(storage: StorageLike | null = local()) {
+  const rules = storage?.getItem(RULES_KEY) ?? null
+  const activity = storage?.getItem(AUDIT_KEY) ?? null
+  if (rules === null && activity === null) return null
+  return JSON.stringify({ format: 'ledgerops-legacy-browser-automation', version: 1, rulesRaw: rules, activityRaw: activity }, null, 2)
+}
+
+export function downloadLegacyAutomationExport() {
+  const content = legacyAutomationExport()
+  if (content === null) return false
+  const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'ledgerops-legacy-browser-automation.json'
+  link.click()
+  URL.revokeObjectURL(url)
+  return true
+}
+
 const parse = <T>(value: string | null, fallback: T): T => {
   if (!value) return fallback
   try {

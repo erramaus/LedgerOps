@@ -101,8 +101,9 @@ import {
   type StatusFilter,
 } from "./services/transactionReview";
 import { suggestCategories } from "./services/categorySuggestions";
-import { bestRuleMatch, previewRule, seededRulesFor, validateRuleInput, type AutomationRule } from "./services/automationRules";
-import { appendUniqueEvent, readEvents, readRecurringDecisions, readRules, writeEvents, writeRecurringDecisions, writeRules, type AutomationAuditEvent, type RecurringDecision } from "./services/automationStore";
+import { bestRuleMatch, previewRule, validateRuleInput, type AutomationRule } from "./services/automationRules";
+import { downloadLegacyAutomationExport, readRecurringDecisions, writeRecurringDecisions, type AutomationAuditEvent, type RecurringDecision } from "./services/automationStore";
+import { automationService, AutomationApiError, type AutomationActivityInput, type AutomationRuleDraft, type ServerAutomationRule } from "./services/automationService";
 import { buildAutomationTasks } from "./services/automationReminders";
 import { demoRecurringHistory } from "./services/automationDemoData";
 import { historyFromTransactions, recurringFromHistory, type RecurringPattern } from "./services/recurringTransactions";
@@ -343,8 +344,14 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [appDataSource, setAppDataSource] = useState<AccountSource>("demo");
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([]);
-  const [automationRules, setAutomationRules] = useState<AutomationRule[]>(() => readRules());
-  const [automationEvents, setAutomationEvents] = useState<AutomationAuditEvent[]>(() => readEvents());
+  const [automationRules, setAutomationRules] = useState<ServerAutomationRule[]>([]);
+  const [automationEvents, setAutomationEvents] = useState<AutomationAuditEvent[]>([]);
+  const [automationStatus, setAutomationStatus] = useState<"loading" | "ready" | "saving" | "error">("loading");
+  const [automationError, setAutomationError] = useState<string | null>(null);
+  const [automationDurable, setAutomationDurable] = useState<boolean | null>(null);
+  const [automationLoadedScope, setAutomationLoadedScope] = useState("");
+  const automationScopeRef = useRef("");
+  const automationGeneration = useRef(0);
   const [recurringDecisions, setRecurringDecisions] = useState<RecurringDecision[]>(() => readRecurringDecisions());
   const [selectedRecurring, setSelectedRecurring] = useState<RecurringPattern | null>(null);
   const [reviewDecisions, setReviewDecisions] = useState<ReviewDecision[]>([]);
@@ -401,14 +408,6 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   useEffect(() => {
     quickBooksService.getStatus().then(setQuickBooksStatus).catch(() => undefined);
   }, []);
-
-  useEffect(() => {
-    writeRules(automationRules);
-  }, [automationRules]);
-
-  useEffect(() => {
-    writeEvents(automationEvents);
-  }, [automationEvents]);
 
   useEffect(() => {
     writeRecurringDecisions(recurringDecisions);
@@ -575,27 +574,47 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   const todayLabel = () => new Date().toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
   const automationSource = appDataSource === "quickbooks" ? "quickbooks" : "demo";
   const automationClientId = automationSource === "demo" ? activeDemoClientId : QUICKBOOKS_CLIENT_ID;
+  const automationScope = `${automationSource}:${automationClientId}`;
+  automationScopeRef.current = automationScope;
   const automationClientName = automationSource === "demo" ? (activeDemoClient?.name ?? demoClient.name) : sandboxName;
-  const scopedRules = automationRules.filter((rule) => rule.source === automationSource && rule.clientId === automationClientId);
+  const scopedRules = automationLoadedScope === automationScope && (automationStatus === "ready" || automationStatus === "saving")
+    ? automationRules.filter((rule) => rule.source === automationSource && rule.clientId === automationClientId)
+    : [];
   const scopedAutomationEvents = automationEvents.filter((event) => event.source === automationSource && event.clientId === automationClientId);
   const scopedRecurringDecisions = recurringDecisions.filter((decision) => decision.source === automationSource && decision.clientId === automationClientId);
 
-  useEffect(() => {
-    if (scopedRules.length > 0) return;
-    const seeded = seededRulesFor(automationSource, automationClientId);
-    if (seeded.length === 0) return;
-    setAutomationRules((current) => current.some((rule) => rule.source === automationSource && rule.clientId === automationClientId) ? current : [...current, ...seeded]);
-  }, [automationClientId, automationSource, scopedRules.length]);
+  const loadAutomation = useCallback(async () => {
+    const generation = ++automationGeneration.current;
+    const scope = `${automationSource}:${automationClientId}`;
+    setAutomationStatus("loading");
+    setAutomationError(null);
+    try {
+      const loaded = await automationService.load(automationSource, automationClientId);
+      if (generation !== automationGeneration.current || automationScopeRef.current !== scope) return;
+      setAutomationRules(loaded.rules);
+      setAutomationEvents((current) => [...current.filter((event) => event.source === automationSource && event.clientId === automationClientId && !loaded.activity.some((item) => item.id === event.id)), ...loaded.activity]);
+      setAutomationLoadedScope(scope);
+      setAutomationDurable(loaded.durable);
+      setAutomationStatus("ready");
+    } catch (error) {
+      if (generation !== automationGeneration.current || automationScopeRef.current !== scope) return;
+      setAutomationRules([]);
+      setAutomationEvents([]);
+      setAutomationLoadedScope("");
+      setAutomationStatus("error");
+      setAutomationError(error instanceof Error ? error.message : "Automation rules could not be loaded.");
+    }
+  }, [automationClientId, automationSource]);
+  useEffect(() => { void loadAutomation(); return () => { automationGeneration.current++; }; }, [loadAutomation]);
 
-  const logAutomation = useCallback((event: Omit<AutomationAuditEvent, "id" | "at" | "source" | "clientId">) => {
-    const saved = appendUniqueEvent({
-      ...event,
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      at: new Date().toISOString(),
-      source: automationSource,
-      clientId: automationClientId,
+  const logAutomation = useCallback((event: AutomationActivityInput) => {
+    const scope = `${automationSource}:${automationClientId}`;
+    const generation = automationGeneration.current;
+    void automationService.record(automationSource, automationClientId, event).then((saved) => {
+      if (automationScopeRef.current === scope && automationGeneration.current === generation) setAutomationEvents((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
+    }).catch((error: unknown) => {
+      if (automationScopeRef.current === scope && automationGeneration.current === generation) setAutomationError(`Automation activity could not be saved: ${error instanceof Error ? error.message : "Unknown error."}`);
     });
-    setAutomationEvents(saved);
   }, [automationClientId, automationSource]);
   const logPortal = useCallback((event: Omit<PortalAuditEvent, "id">) => {
     setPortalAudit((current) => [demoAuditEvent(event), ...current].slice(0, 200));
@@ -615,46 +634,40 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
       : [...current, nextDocument]);
   }, []);
 
-  const saveRule = (draft: Omit<AutomationRule, "id" | "createdAt" | "updatedAt" | "source" | "clientId"> & { id?: string }) => {
-    const now = new Date().toISOString();
-    setAutomationRules((current) => {
-      const nextRule: AutomationRule = {
-        source: automationSource,
-        clientId: automationClientId,
-        id: draft.id ?? `rule-${Date.now()}`,
-        createdAt: draft.id ? current.find((rule) => rule.id === draft.id)?.createdAt ?? now : now,
-        updatedAt: now,
-        ...draft,
-      };
-      const next = draft.id
-        ? current.map((rule) => (rule.id === draft.id ? nextRule : rule))
-        : [...current, nextRule];
-      return next;
-    });
-    logAutomation({
-      kind: draft.id ? "rule-updated" : "rule-created",
-      summary: `${draft.id ? "Updated" : "Created"} rule "${draft.name}".`,
-      referenceId: draft.id ?? draft.name,
-    });
-  };
-
-  const toggleRule = (ruleId: string, enabled: boolean) => {
-    setAutomationRules((current) => current.map((rule) => (rule.id === ruleId ? { ...rule, enabled, updatedAt: new Date().toISOString() } : rule)));
-    const changed = automationRules.find((rule) => rule.id === ruleId);
-    if (changed) {
-      logAutomation({
-        kind: enabled ? "rule-enabled" : "rule-disabled",
-        summary: `${enabled ? "Enabled" : "Disabled"} rule "${changed.name}".`,
-        referenceId: ruleId,
+  const changeAutomation = async (operation: () => Promise<ServerAutomationRule>, remove = false) => {
+    const scope = automationScope;
+    const generation = automationGeneration.current;
+    setAutomationStatus("saving");
+    setAutomationError(null);
+    try {
+      const saved = await operation();
+      if (automationScopeRef.current !== scope || automationGeneration.current !== generation) return false;
+      setAutomationRules((current) => remove ? current.filter((rule) => rule.id !== saved.id) : [...current.filter((rule) => rule.id !== saved.id), saved]);
+      setAutomationStatus("ready");
+      void automationService.load(automationSource, automationClientId).then((loaded) => {
+        if (automationScopeRef.current === scope && automationGeneration.current === generation) setAutomationEvents((current) => [...current.filter((event) => !loaded.activity.some((item) => item.id === event.id)), ...loaded.activity]);
+      }).catch((error: unknown) => {
+        if (automationScopeRef.current === scope && automationGeneration.current === generation) setAutomationError(`Rule saved, but activity could not be refreshed: ${error instanceof Error ? error.message : "Unknown error."}`);
       });
+      return true;
+    } catch (error) {
+      if (automationScopeRef.current === scope && automationGeneration.current === generation) {
+        setAutomationStatus("error");
+        setAutomationError(error instanceof AutomationApiError && error.status === 409
+          ? "This rule changed elsewhere. Reload Rules, then review your edits."
+          : error instanceof Error ? error.message : "The rule could not be saved.");
+      }
+      return false;
     }
   };
-
-  const deleteRule = (ruleId: string) => {
-    const doomed = automationRules.find((rule) => rule.id === ruleId);
-    setAutomationRules((current) => current.filter((rule) => rule.id !== ruleId));
-    if (doomed) logAutomation({ kind: "rule-deleted", summary: `Deleted rule "${doomed.name}".`, referenceId: ruleId });
-  };
+  const saveRule = (draft: AutomationRuleDraft, editing?: { id: string; version: number }) =>
+    changeAutomation(() => editing
+      ? automationService.update(automationSource, automationClientId, editing.id, editing.version, draft)
+      : automationService.create(automationSource, automationClientId, draft));
+  const toggleRule = (rule: ServerAutomationRule, enabled: boolean) =>
+    changeAutomation(() => automationService.toggle(automationSource, automationClientId, rule.id, rule.version, enabled));
+  const deleteRule = (rule: ServerAutomationRule) =>
+    changeAutomation(() => automationService.remove(automationSource, automationClientId, rule.id, rule.version), true);
 
   const resolveRecurringReminder = (pattern: RecurringPattern, status: "confirmed" | "dismissed") => {
     const decision: RecurringDecision = { reminderId: pattern.id, clientId: pattern.clientId, source: pattern.source, status, at: new Date().toISOString() };
@@ -1594,6 +1607,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
       </aside>
 
       <main className="main-content">
+        {automationError && view !== "Settings" && <p className="settings-error" role="alert">{automationError}</p>}
         <header className="topbar">
           <div>
             <p className="eyebrow">
@@ -1845,6 +1859,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
           />
         ) : (
           <Settings
+            key={automationScope}
             quickBooksStatus={quickBooksStatus}
             company={quickBooksCompany}
             onStatusChange={setQuickBooksStatus}
@@ -1854,8 +1869,13 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
             selectedClientName={automationClientName}
             source={automationSource}
             devBypass={devBypass}
-            rules={scopedRules}            rulePreviewTransactions={records.transactions}
+            rules={scopedRules}
+            rulePreviewTransactions={records.transactions}
             automationEvents={scopedAutomationEvents}
+            automationStatus={automationLoadedScope === automationScope ? automationStatus : automationStatus === "error" ? "error" : "loading"}
+            automationError={automationError}
+            automationDurable={automationDurable}
+            onReloadRules={loadAutomation}
             recurringPatterns={recurringPatterns}
             categoryOptions={appDataSource === "demo" ? demoCategoryOptions : quickBooksCategoryOptions}
             onSaveRule={saveRule}
@@ -3981,7 +4001,7 @@ function Transactions({
   onReload: (transaction: Transaction) => Promise<void>;
   onRequestInformation: (transaction: Transaction) => void;
   onCreateQuickBooksRequest: (transaction: LedgerTransaction, question: string) => void;
-  onLogSuggestion: (event: Omit<AutomationAuditEvent, "id" | "at" | "source" | "clientId">) => void;
+  onLogSuggestion: (event: AutomationActivityInput) => void;
 }) {
   const [filter, setFilter] = useState<StatusFilter>("All");
   const [reason, setReason] = useState<ReasonFilter>("Any");
@@ -4204,7 +4224,7 @@ function TransactionReview({
   onReload: (transaction: Transaction) => Promise<void>;
   onRequestInformation: (transaction: Transaction) => void;
   onCreateQuickBooksRequest: (transaction: LedgerTransaction, question: string) => void;
-  onLogSuggestion: (event: Omit<AutomationAuditEvent, "id" | "at" | "source" | "clientId">) => void;
+  onLogSuggestion: (event: AutomationActivityInput) => void;
 }) {
   const isQuickBooks = source === "quickbooks";
   const lines = getLines(transaction);
@@ -4490,6 +4510,10 @@ function Settings({
   rules,
   rulePreviewTransactions,
   automationEvents,
+  automationStatus,
+  automationError,
+  automationDurable,
+  onReloadRules,
   recurringPatterns,
   categoryOptions,
   onSaveRule,
@@ -4506,17 +4530,21 @@ function Settings({
   selectedClientName: string;
   source: "demo" | "quickbooks";
   devBypass: boolean;
-  rules: AutomationRule[];
+  rules: ServerAutomationRule[];
   rulePreviewTransactions: Transaction[];
   automationEvents: AutomationAuditEvent[];
+  automationStatus: "loading" | "ready" | "saving" | "error";
+  automationError: string | null;
+  automationDurable: boolean | null;
+  onReloadRules: () => Promise<void>;
   recurringPatterns: RecurringPattern[];
   categoryOptions: CategoryOption[];
-  onSaveRule: (draft: Omit<AutomationRule, "id" | "createdAt" | "updatedAt" | "source" | "clientId"> & { id?: string }) => void;
-  onToggleRule: (ruleId: string, enabled: boolean) => void;
-  onDeleteRule: (ruleId: string) => void;
+  onSaveRule: (draft: AutomationRuleDraft, editing?: { id: string; version: number }) => Promise<boolean>;
+  onToggleRule: (rule: ServerAutomationRule, enabled: boolean) => Promise<boolean>;
+  onDeleteRule: (rule: ServerAutomationRule) => Promise<boolean>;
   onReset: (clientIds: string[]) => void;
 }) {
-  type RuleDraft = Omit<AutomationRule, "id" | "createdAt" | "updatedAt" | "source" | "clientId"> & { id?: string };
+  type RuleDraft = AutomationRuleDraft;
   type RuleFormState = RuleForm;
   const [error, setError] = useState<string | null>(null);
   const [loadingCompany, setLoadingCompany] = useState(false);
@@ -4527,6 +4555,8 @@ function Settings({
   const [resetError, setResetError] = useState<string | null>(null);
   const [resetSuccess, setResetSuccess] = useState<string | null>(null);
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
+  const [editingVersion, setEditingVersion] = useState<number | null>(null);
+  const [legacyMessage, setLegacyMessage] = useState<string | null>(null);
   const [ruleForm, setRuleForm] = useState<RuleFormState>({
     name: "",
     enabled: true,
@@ -4607,6 +4637,7 @@ function Settings({
 
   const resetRuleForm = () => {
     setEditingRuleId(null);
+    setEditingVersion(null);
     setRuleErrors({});
     setRuleForm({
       name: "",
@@ -4624,15 +4655,15 @@ function Settings({
   };
   const effectiveCategory = ruleForm.category || categoryOptions[0]?.name || "";
 
-  const editRule = (rule: AutomationRule) => {
+  const editRule = (rule: ServerAutomationRule) => {
     setEditingRuleId(rule.id);
+    setEditingVersion(rule.version);
     setRuleErrors({});
     setRuleForm(ruleFormFromRule(rule));
   };
   const unsavedRuleWork = ruleFormHasUnsavedWork(ruleForm, editingRuleId !== null);
 
   const currentDraft: RuleDraft = {
-    id: editingRuleId ?? undefined,
     name: ruleForm.name.trim(),
     enabled: ruleForm.enabled,
     priority: Number(ruleForm.priority),
@@ -4656,12 +4687,12 @@ function Settings({
       }, rulePreviewTransactions)
     : [];
 
-  const submitRule = () => {
+  const submitRule = async () => {
     const errors = validateRuleInput({ source, clientId: selectedClientId, createdAt: "", updatedAt: "", ...currentDraft, id: editingRuleId ?? "draft" });
     setRuleErrors(errors);
     if (Object.keys(errors).length > 0) return;
-    onSaveRule(currentDraft);
-    resetRuleForm();
+    if (editingRuleId && editingVersion === null) return;
+    if (await onSaveRule(currentDraft, editingRuleId && editingVersion !== null ? { id: editingRuleId, version: editingVersion } : undefined)) resetRuleForm();
   };
 
   const sortedRules = useMemo(
@@ -4770,6 +4801,20 @@ function Settings({
         <section className="panel settings-card automation-rules-card" aria-labelledby="rules-heading">
           <h2 id="rules-heading">{editingRuleId ? "Edit rule" : "New rule"}</h2>
           <p className="muted">Create reusable suggestions for {selectedClientName}. Rules never post accounting changes automatically.</p>
+          <p role="status">{automationStatus === "loading" ? "Loading rules and activity…" : automationStatus === "saving" ? "Saving rule…" : automationStatus === "error" ? "Rules unavailable." : automationDurable === false ? "Server memory only; rules are lost on server restart." : "Rules loaded from server."}</p>
+          {automationError && <p className="settings-error" role="alert">{automationError}</p>}
+          <button className="secondary-button" disabled={automationStatus === "loading" || automationStatus === "saving"} onClick={() => void onReloadRules()}>Reload Rules</button>
+          {editingRuleId && editingVersion !== null && rules.some((rule) => rule.id === editingRuleId && rule.version !== editingVersion) && (
+            <button className="secondary-button" onClick={() => {
+              const latest = rules.find((rule) => rule.id === editingRuleId);
+              if (latest) setEditingVersion(latest.version);
+            }}>Use latest version for my edits</button>
+          )}
+          <button className="secondary-button" onClick={() => {
+            try { setLegacyMessage(downloadLegacyAutomationExport() ? "Legacy browser rules and activity exported; nothing was imported." : "No legacy browser rules or activity found."); }
+            catch { setLegacyMessage("Legacy browser data could not be exported."); }
+          }}>Export Legacy Rules</button>
+          {legacyMessage && <p role="status">{legacyMessage}</p>}
           <div className="detail-list">
             <span><small>Scope</small><strong>{selectedClientName}</strong></span>
             <span><small>Data source</small><strong>{sourceLabel}</strong></span>
@@ -4848,7 +4893,7 @@ function Settings({
           {(ruleErrors.name || ruleErrors.criteria || ruleErrors.amount || ruleErrors.category || ruleErrors.priority) && <p className="settings-error" role="alert">{ruleErrors.name || ruleErrors.criteria || ruleErrors.amount || ruleErrors.category || ruleErrors.priority}</p>}
           <div className="reset-actions settings-actions">
             <button className="secondary-button" onClick={resetRuleForm}>{editingRuleId ? "Cancel edit" : "Clear rule"}</button>
-            <button className="primary-button" onClick={submitRule}>{editingRuleId ? "Save rule" : "Create rule"}</button>
+            <button className="primary-button" disabled={automationStatus !== "ready"} onClick={() => void submitRule()}>{editingRuleId ? "Save rule" : "Create rule"}</button>
           </div>
         </section>
         <section className="panel settings-card automation-preview-panel" data-testid="rule-preview" aria-labelledby="preview-heading">
@@ -4860,7 +4905,7 @@ function Settings({
           <div className="audit-log-list" data-testid="rules-list">
             {sortedRules.length === 0 ? <p className="muted">No rules saved for this client yet.</p> : sortedRules.map((rule, index) => {
               const matches = previewRule(rule, rulePreviewTransactions);
-              return <div className="audit-log-row" key={`${rule.id}-${index}`} data-testid="rule-row"><strong>{rule.name}</strong><span>{rule.enabled ? "Enabled" : "Disabled"} · Priority {rule.priority} · {rule.reviewPriority}</span><span>{rule.category}{rule.memo ? ` · Memo: ${rule.memo}` : ""}</span><span>{matches.length} current match{matches.length === 1 ? "" : "es"}</span><div className="reset-actions"><button className="text-button" onClick={() => editRule(rule)}>Edit</button><button className="text-button" onClick={() => onToggleRule(rule.id, !rule.enabled)}>{rule.enabled ? "Disable" : "Enable"}</button><button className="text-button" onClick={() => onDeleteRule(rule.id)}>Delete</button></div></div>;
+              return <div className="audit-log-row" key={`${rule.id}-${index}`} data-testid="rule-row"><strong>{rule.name}</strong><span>{rule.enabled ? "Enabled" : "Disabled"} · Priority {rule.priority} · {rule.reviewPriority}</span><span>{rule.category}{rule.memo ? ` · Memo: ${rule.memo}` : ""}</span><span>{matches.length} current match{matches.length === 1 ? "" : "es"}</span><div className="reset-actions"><button className="text-button" disabled={automationStatus !== "ready"} onClick={() => editRule(rule)}>Edit</button><button className="text-button" disabled={automationStatus !== "ready"} onClick={() => void onToggleRule(rule, !rule.enabled)}>{rule.enabled ? "Disable" : "Enable"}</button><button className="text-button" disabled={automationStatus !== "ready"} onClick={() => void onDeleteRule(rule)}>Delete</button></div></div>;
             })}
           </div>
         </section>
@@ -4874,7 +4919,7 @@ function Settings({
             <strong className={`storage-${storage.state}`} data-testid="storage-state" data-state={storage.state}>{storage.label}</strong>
           </div>
           <p className="settings-note" data-testid="storage-detail">{storage.detail}</p>
-          <p className="muted">Browser-only items (automation rules and activity, and the QuickBooks update attempts shown in Activity &amp; History) are never saved to the server.</p>
+          <p className="muted">Recurring reminder decisions and QuickBooks update attempts remain browser-only. Automation rules and activity use server storage.</p>
         </section>
         <section className="panel settings-card demo-reset-card reset-zone" aria-labelledby="reset-heading">
           <h2 id="reset-heading">Reset Demo Data</h2>
@@ -4917,8 +4962,9 @@ function Settings({
           </section>
           <section className="panel settings-card audit-log-card" data-testid="history-automation" aria-labelledby="automation-heading">
             <h2 id="automation-heading">Automation Activity <span className="history-count">{automationEvents.length}</span></h2>
-            <span className="history-badge browser">Saved in this browser only</span>
-            <p className="muted">Rule changes and automation suggestions, kept in this browser's storage. Not saved on the server, and nothing here marks an accounting change as posted.</p>
+            <span className="history-badge browser">{automationDurable === false ? "Server memory only" : automationDurable === true ? "Saved on server" : "Server storage unavailable"}</span>
+            <p className="muted">Rule changes and automation suggestions are stored by the server. Nothing here marks an accounting change as posted.</p>
+            {automationError && <p className="settings-error" role="alert">{automationError}</p>}
             {automationEvents.length === 0 ? <p className="muted">No automation activity recorded yet.</p> : <div className="audit-log-list">{automationEvents.map((event, index) => <div className="audit-log-row" key={`${event.id}-${index}`}><strong>{event.summary}</strong><span>{event.kind}</span>{event.detail && <span>{event.detail}</span>}<small>{new Date(event.at).toLocaleString()}</small></div>)}</div>}
           </section>
           <section className="panel settings-card audit-log-card" data-testid="history-recurring" aria-labelledby="recurring-heading">

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { appendUniqueEvent, parseEvents, parseRecurringDecisions, parseRules, readRules, writeRules, type AutomationAuditEvent } from './automationStore'
+import { appendUniqueEvent, legacyAutomationExport, parseEvents, parseRecurringDecisions, parseRules, readRules, writeRules, type AutomationAuditEvent } from './automationStore'
 import type { AutomationRule } from './automationRules'
 
 function memoryStorage() {
@@ -54,5 +54,16 @@ describe('automation persistence', () => {
     appendUniqueEvent(event, storage)
     appendUniqueEvent({ ...event, id: 'evt-2' }, storage)
     expect(parseEvents(storage.getItem('ledgerops-automation-audit-v1'))).toHaveLength(1)
+  })
+
+  it('exports raw legacy rules and activity without altering either value', () => {
+    const storage = memoryStorage()
+    storage.setItem('ledgerops-automation-rules-v1', '{malformed')
+    storage.setItem('ledgerops-automation-audit-v1', '[{"old":true}]')
+    expect(JSON.parse(legacyAutomationExport(storage)!)).toMatchObject({
+      format: 'ledgerops-legacy-browser-automation', rulesRaw: '{malformed', activityRaw: '[{"old":true}]',
+    })
+    expect(storage.getItem('ledgerops-automation-rules-v1')).toBe('{malformed')
+    expect(storage.getItem('ledgerops-automation-audit-v1')).toBe('[{"old":true}]')
   })
 })
