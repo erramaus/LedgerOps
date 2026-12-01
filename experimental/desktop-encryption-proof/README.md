@@ -5,7 +5,7 @@ security boundary, or an offline authorization system. The app creates an
 ephemeral random key, wraps it via Electron's asynchronous `safeStorage`, checks
 encrypted storage, then discards the database and wrapped key. The key is never
 printed. `safeStorage` is DPAPI-backed on Windows and Keychain-backed on macOS;
-only same-user Windows round-trip behavior has been tested. It does not implement
+same-user round trips have been tested on all three CI targets. It does not implement
 offline authorization, sync, backup, signing or notarization.
 
 The pinned binding is SQLite3MultipleCiphers, configured in SQLCipher v4
@@ -29,7 +29,7 @@ contains a proposed repository workflow to be placed at
 `experimental/desktop-encryption-proof`. It runs only on pushes affecting those
 paths on `verify/migration-diagnostic`, not on main. This avoids GitHub's
 requirement that manual-dispatch workflows exist on the default branch. The
-workflow has not been published or run.
+workflow is restricted to that branch and has run in GitHub Actions.
 
 The workflow transfers **only** fictional encrypted database files in
 short-lived CI artifacts. The exchange tests deliberately derive a publicly
@@ -38,15 +38,15 @@ protect real data. No key or wrapped-key file is included in artifacts. Normal
 encryption/OS key-storage checks use separate random keys and disposable data.
 Artifact content remains accessible to repository users who can download it.
 The Electron app packages are not `.dmg` installers and are not signed or
-notarized. macOS Keychain availability and prompts on hosted runners are
-unverified; a timeout or unavailable provider fails the test.
+notarized. macOS Keychain same-user access passed on the hosted runners;
+a timeout or unavailable provider fails the test.
 
-Windows x64 was tested by executing the packaged `.exe` in normal Electron
-mode, including same-user key wrapping, corrupt-key rejection and synthetic
-fixture write/read on Windows. The same-user test does not establish protection
-against a different Windows user or malicious code in the same context.
-Cross-platform reads, official SQLCipher interoperability and macOS Keychain
-behavior remain untested.
+Windows x64, macOS ARM64 and macOS x64 were tested by executing packaged
+applications in normal Electron mode, including same-user key wrapping,
+corrupt-key rejection and synthetic fixture exchange across all three targets.
+The same-user test does not establish protection against a different user or
+malicious code in the same context. Official SQLCipher interoperability remains
+untested.
 
 ## Encrypted backup design (not implemented)
 
