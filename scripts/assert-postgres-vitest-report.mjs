@@ -23,8 +23,22 @@ if (report.numPendingTests !== 0) {
   process.exit(1)
 }
 
-const assertions = (report.testResults ?? []).flatMap((result) => result.assertionResults ?? [])
-for (const title of [
+const testResults = report.testResults ?? []
+const assertions = testResults.flatMap((result) => result.assertionResults ?? [])
+const authorizedSuite = testResults.find((result) => {
+  const name = typeof result?.name === 'string' ? result.name : ''
+  return name.includes('postgresAuthorizedReviewStore.test.ts')
+})
+if (!authorizedSuite) {
+  console.error('Required PostgreSQL authorized-review suite was not executed.')
+  process.exit(1)
+}
+const authorizedAssertions = authorizedSuite.assertionResults ?? []
+if (authorizedAssertions.length !== 7 || authorizedAssertions.some((test) => test.status !== 'passed')) {
+  console.error('Required PostgreSQL authorized-review coverage did not fully pass.')
+  process.exit(1)
+}
+const requiredAuthorizedTitles = [
   'enforces company ownership, active grants and archived write restrictions',
   'records complete append-only scoped audit alongside the decision',
   'serializes competing writes and rejects stale duplicate operations',
@@ -32,9 +46,9 @@ for (const title of [
   'rejects invalid and stale evidence and malformed decisions without mutation',
   'holds authorization and archive row locks until commit',
   'waits for a concurrent revocation and denies the subsequent decision',
-]) {
-  if (!assertions.some((test) => test.status === 'passed'
-    && test.ancestorTitles?.includes('PostgreSQL authorized review fixture') && test.title === title)) {
+]
+for (const title of requiredAuthorizedTitles) {
+  if (!authorizedAssertions.some((test) => test.title === title && test.status === 'passed')) {
     console.error(`Required PostgreSQL authorized review test did not pass: ${title}.`)
     process.exit(1)
   }
