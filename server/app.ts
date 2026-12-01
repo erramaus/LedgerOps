@@ -33,6 +33,8 @@ import { MemoryAutomationRuleStore, type AutomationRuleStore } from './automatio
 import { createAutomationRuleRouter } from './automationRules.js'
 import { MemoryClientRequestStore, type ClientRequestStore } from './clientRequestStore.js'
 import { createClientRequestRouter } from './clientRequests.js'
+import { createFirmClientRequestRouter } from './firmClientRequests.js'
+import type { FirmClientRequestStore } from './firmClientRequestStore.js'
 import { createDemoTransactionRegistryRouter } from './transactionRegistry.js'
 import type { QuickBooksReportKey } from './quickbooks.js'
 import { isValidIsoDate } from '../shared/period.js'
@@ -71,6 +73,7 @@ export type AppDependencies = {
   reviewDecisionStore?: ReviewDecisionStore
   automationRuleStore?: AutomationRuleStore
   clientRequestStore?: ClientRequestStore
+  firmClientRequestStore?: FirmClientRequestStore
   now?: () => number
 }
 
@@ -331,6 +334,7 @@ export function createApp(dependencies: AppDependencies) {
   const clientRequestStore = dependencies.clientRequestStore ?? new MemoryClientRequestStore()
   app.use('/api/client-requests/demo', requireDemoAuth, requireCsrf, createClientRequestRouter('demo', clientRequestStore))
   app.use('/api/client-requests/quickbooks', requireAuth, requireCsrf, createClientRequestRouter('quickbooks', clientRequestStore))
+  app.use('/api/company-requests', requireAuth, requireCsrf, createFirmClientRequestRouter(dependencies.firmClientRequestStore))
 
   const fail = (response: Response, error: unknown, fallback: string) =>
     response.status(400).json({ error: error instanceof Error ? error.message : fallback })

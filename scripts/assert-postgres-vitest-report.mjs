@@ -148,6 +148,7 @@ for (const [suite, titles] of [
     'saves scoped requests, documents, messages and versioned history',
     'rejects unauthorized clients and guessed or indirect identifiers',
     'enforces read-only roles and both membership revocations',
+    'requires an owner when the trusted context requests owner-only access',
     'serializes competing writes and rejects stale versions',
     'denies access after revocation and allows it again only after explicit reactivation',
   ]],
@@ -158,6 +159,11 @@ for (const [suite, titles] of [
     'rolls back the request, message and version when history insertion fails',
     'waits for a concurrent revocation and denies the subsequent write',
     'holds membership locks until an already-authorized write commits',
+  ]],
+  ['PostgreSQL authenticated company requests API', [
+    'binds a real session to transactional company access and concurrent updates',
+    'rolls back API writes when activity insertion fails',
+    'rechecks the owner role inside the transaction after the session check',
   ]],
 ]) {
   for (const title of titles) {

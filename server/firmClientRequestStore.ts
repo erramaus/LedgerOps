@@ -5,7 +5,7 @@ import type { DocumentType } from './clientRequestStore.js'
 import { isValidIsoDate } from '../shared/period.js'
 
 /** Internal context must be constructed from an authenticated server session, never a request body. */
-export type CompanyContext = { firmId: string; clientId: string; userId: string }
+export type CompanyContext = { firmId: string; clientId: string; userId: string; requireOwner?: true }
 export type FirmRequestStatus = 'Draft' | 'Sent' | 'Waiting for Client' | 'Client Responded' | 'Completed' | 'Needs Follow-Up'
 export type FirmRequest = { id: string; firmId: string; clientId: string; question: string; status: FirmRequestStatus; version: number; createdAt: string; updatedAt: string }
 export type FirmDocument = { id: string; requestId: string; requestVersion: number; name: string; type: DocumentType; date?: string; createdAt: string }
@@ -68,7 +68,7 @@ export class MemoryFirmClientRequestStore implements FirmClientRequestStore {
   constructor(private readonly firms: MemoryFirmStore) {}
   private access<T>(context: CompanyContext, write: boolean, work: () => T): T {
     validateContext(context)
-    return this.firms.withClientAccess(context.firmId, context.clientId, context.userId, write, work)
+    return this.firms.withClientAccess(context.firmId, context.clientId, context.userId, write, work, context.requireOwner === true)
   }
   async list(context: CompanyContext) {
     return this.access(context, false, () => structuredClone([...this.records.values()].map((item) => item.request).filter((item) => item.firmId === context.firmId && item.clientId === context.clientId)))
@@ -135,7 +135,7 @@ export class PostgresFirmClientRequestStore implements FirmClientRequestStore {
          WHERE fm.firm_id=$1 AND cm.client_id=$2 AND fm.user_id=$3 AND fm.status='active' AND cm.status='active'
          FOR SHARE OF fm, cm, fc`, [context.firmId, context.clientId, context.userId])
       const role = membership.rows[0]?.role
-      if (!role || (write && role === 'client_viewer')) throw new CompanyAccessError()
+      if (!role || (context.requireOwner && role !== 'owner') || (write && role === 'client_viewer')) throw new CompanyAccessError()
       const result = await work(client)
       await client.query('COMMIT')
       return result

@@ -104,6 +104,18 @@ function contract(label: string, setup: () => Promise<{ firms: FirmStore; reques
       await expect(requests.create(data.context, 'Denied')).rejects.toBeInstanceOf(CompanyAccessError)
       await expect(requests.list({ ...data.context, userId: randomUUID() })).rejects.toBeInstanceOf(CompanyAccessError)
     })
+    it('requires an owner when the trusted context requests owner-only access', async () => {
+      const { firms, requests } = await setup()
+      const data = await seed(firms)
+      const bookkeeper = await firms.createUser('https://issuer.example', 'bookkeeper')
+      await firms.addFirmMember(data.firm.id, bookkeeper.id, 'bookkeeper')
+      await firms.addClientMember(data.firm.id, data.client.id, bookkeeper.id)
+      const context = { ...data.context, userId: bookkeeper.id }
+      await requests.create(context, 'Permitted for bookkeepers')
+      await expect(requests.list({ ...context, requireOwner: true })).rejects.toBeInstanceOf(CompanyAccessError)
+      await expect(requests.create({ ...context, requireOwner: true }, 'Denied')).rejects.toBeInstanceOf(CompanyAccessError)
+      expect(await requests.list({ ...data.context, requireOwner: true })).toHaveLength(1)
+    })
     it('serializes competing writes and rejects stale versions', async () => {
       const { firms, requests } = await setup()
       const { context } = await seed(firms)

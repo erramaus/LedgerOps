@@ -121,11 +121,11 @@ export class MemoryFirmStore implements FirmStore {
     const client = this.clientMembers.get(pair(firmId, clientId, userId))
     return firm?.status === 'active' && client?.status === 'active' && this.clients.get(clientId)?.firmId === firmId ? { ...firm } : null
   }
-  withClientAccess<T>(firmId: string, clientId: string, userId: string, write: boolean, work: () => T): T {
+  withClientAccess<T>(firmId: string, clientId: string, userId: string, write: boolean, work: () => T, requireOwner = false): T {
     const firm = this.firmMembers.get(pair(firmId, userId))
     const client = this.clientMembers.get(pair(firmId, clientId, userId))
     if (firm?.status !== 'active' || client?.status !== 'active' || this.clients.get(clientId)?.firmId !== firmId
-      || !['owner', 'bookkeeper', 'client_viewer'].includes(firm.role) || (write && firm.role === 'client_viewer')) throw new CompanyAccessError()
+      || !['owner', 'bookkeeper', 'client_viewer'].includes(firm.role) || (requireOwner && firm.role !== 'owner') || (write && firm.role === 'client_viewer')) throw new CompanyAccessError()
     return work()
   }
   async close() {}
