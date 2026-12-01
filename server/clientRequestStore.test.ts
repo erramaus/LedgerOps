@@ -34,7 +34,7 @@ describe.skipIf(!database.ok)('PostgreSQL client request storage', () => {
     const automationBefore = (await pool.query('SELECT * FROM automation_rules ORDER BY id')).rows
     const activityBefore = (await pool.query('SELECT * FROM automation_rule_activity ORDER BY id')).rows
     const historyBefore = (await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations ORDER BY version')).rows
-    expect(await runMigrations(pool)).toEqual([4])
+    expect(await runMigrations(pool, migrations.slice(0, 4))).toEqual([4])
     expect((await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations WHERE version <= 3 ORDER BY version')).rows).toEqual(historyBefore)
     expect((await pool.query("SELECT id FROM demo_entries WHERE id='before-004'")).rows).toEqual([{ id: 'before-004' }])
     expect((await pool.query('SELECT * FROM automation_rules ORDER BY id')).rows).toEqual(automationBefore)

@@ -127,4 +127,27 @@ for (const title of [
   }
 }
 
-console.log(`Verified ${report.numPassedTests} PostgreSQL storage, migration, review-decision, automation, and client request tests passed with no skips.`)
+for (const [suite, titles] of [
+  ['firm foundation contract: postgres', [
+    'creates firms, clients and issuer-qualified users without automatic memberships',
+    'rejects duplicates, invalid membership values and missing references',
+    'enforces same-firm references and revocation for every role',
+  ]],
+  ['PostgreSQL firm foundation migration', [
+    'upgrades 004 without importing or altering existing demo and request data',
+    'rolls back migration 005 when a later table conflicts',
+    'allows only one concurrent duplicate membership assignment',
+    'enforces foreign keys, uniqueness and membership checks at the database boundary',
+    'persists memberships across recreated store connections',
+  ]],
+]) {
+  for (const title of titles) {
+    if (!assertions.some((test) => test.status === 'passed'
+      && test.ancestorTitles?.includes(suite) && test.title === title)) {
+      console.error(`Required PostgreSQL firm foundation test did not pass: ${title}.`)
+      process.exit(1)
+    }
+  }
+}
+
+console.log(`Verified ${report.numPassedTests} PostgreSQL storage, migration, review-decision, automation, client request, and firm foundation tests passed with no skips.`)

@@ -4,7 +4,7 @@ import pg from 'pg'
 /** Test-only helpers. Never imported by application code. */
 
 export const TEST_DATABASE_ENV = 'LEDGEROPS_TEST_DATABASE_URL'
-export const STORE_TABLES = ['demo_entries', 'demo_journals', 'demo_payment_books', 'demo_workpapers', 'reconciliation_records', 'month_end_records', 'review_decisions', 'automation_rule_seeds', 'automation_rules', 'automation_rule_activity', 'client_requests', 'client_request_messages', 'client_request_documents', 'client_request_activity', 'client_documents', 'client_document_activity']
+export const STORE_TABLES = ['demo_entries', 'demo_journals', 'demo_payment_books', 'demo_workpapers', 'reconciliation_records', 'month_end_records', 'review_decisions', 'automation_rule_seeds', 'automation_rules', 'automation_rule_activity', 'client_requests', 'client_request_messages', 'client_request_documents', 'client_request_activity', 'client_documents', 'client_document_activity', 'firms', 'firm_users', 'firm_memberships', 'firm_clients', 'client_memberships']
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 const FORBIDDEN_DATABASES = new Set(['postgres', 'template0', 'template1'])

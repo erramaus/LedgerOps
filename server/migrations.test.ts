@@ -44,7 +44,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     const database = await openIsolatedDatabase()
     const pool = database.connect()
 
-    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4])
+    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5])
     expect(await runMigrations(pool)).toEqual([])
     await expect(assertMigrationsCurrent(pool)).resolves.toBeUndefined()
     expect(await database.schema.ownTables()).toEqual([
@@ -53,6 +53,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
       'automation_rules',
       'client_document_activity',
       'client_documents',
+      'client_memberships',
       'client_request_activity',
       'client_request_documents',
       'client_request_messages',
@@ -61,6 +62,10 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
       'demo_journals',
       'demo_payment_books',
       'demo_workpapers',
+      'firm_clients',
+      'firm_memberships',
+      'firm_users',
+      'firms',
       'ledgerops_schema_migrations',
       'month_end_records',
       'reconciliation_records',
@@ -94,7 +99,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     expect(result.rows).toHaveLength(1)
     expect(result.rows[0].definition).toContain('BEFORE DELETE OR UPDATE')
     expect(result.rows[0].trigger_type).toBe(27)
-    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4])
+    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5])
   })
 
   it.each([
@@ -181,7 +186,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     const second = database.connect()
 
     const results = await Promise.all([runMigrations(first), runMigrations(second)])
-    expect(results.flat().sort()).toEqual([1, 2, 3, 4])
+    expect(results.flat().sort()).toEqual([1, 2, 3, 4, 5])
     await expect(assertMigrationsCurrent(first)).resolves.toBeUndefined()
   })
 
@@ -194,7 +199,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
        VALUES ('legacy-entry', 'legacy-client', 'posted', 4, '2026-01-02T00:00:00Z', '{"id":"legacy-entry","version":4}')`,
     )
 
-    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4])
+    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5])
     const adopted = await pool.query('SELECT id, version, data FROM demo_entries WHERE id = $1', ['legacy-entry'])
     expect(adopted.rows[0]).toMatchObject({ id: 'legacy-entry', version: 4, data: { id: 'legacy-entry', version: 4 } })
     await expect(assertMigrationsCurrent(pool)).resolves.toBeUndefined()
