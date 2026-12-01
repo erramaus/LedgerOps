@@ -25,6 +25,7 @@ if (report.numPendingTests !== 0) {
 
 const testResults = report.testResults ?? []
 const assertions = testResults.flatMap((result) => result.assertionResults ?? [])
+// The suite path is matched because Vitest JSON shape may vary by reporter/version.
 const authorizedSuite = testResults.find((result) => {
   const name = typeof result?.name === 'string' ? result.name : ''
   return name.includes('postgresAuthorizedReviewStore.test.ts')
