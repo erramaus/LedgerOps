@@ -22,6 +22,8 @@ test.describe('All clients work queue', () => {
 
   test('Dashboard overdue counts agree with the Receivables and Payables lists for all five companies', async ({ page }) => {
     await openWorkspace(page)
+    await expect(metric(page, 'Overdue invoices')).toHaveText(/^\d+$/)
+    await expect(metric(page, 'Overdue bills')).toHaveText(/^\d+$/)
     const invoices = Number(await metric(page, 'Overdue invoices').innerText())
     const bills = Number(await metric(page, 'Overdue bills').innerText())
     expect(invoices).toBeGreaterThan(4)

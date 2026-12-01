@@ -3,7 +3,7 @@ import { createRecord } from '../shared/demoEntries'
 import { DEMO_CLIENT_ID } from '../shared/demoBooks'
 import { buildDemoMonthEndRecords } from '../shared/demoMonthEnd'
 import { DEMO_RESET_CLIENTS } from '../shared/demoReset'
-import { confirmReview, FakeMonthEnd, FakeReconciliations, mockApp } from './support'
+import { confirmReview, FakeClientRequests, FakeMonthEnd, FakeReconciliations, mockApp } from './support'
 
 const nav = (page: Page, name: RegExp) => page.locator('nav.main-nav').getByRole('button', { name })
 const choosePeriod = async (page: Page, month: number) => {
@@ -55,10 +55,10 @@ async function addMissingCharge(page: Page) {
 async function resolveClientRequest(page: Page) {
   await nav(page, /Inbox/).click()
   await page.locator('.filter-row').getByRole('button', { name: /^Client Requests/ }).click()
-  await page.locator('.inbox-row').filter({ hasText: 'Waiting on client' }).first().click()
-  await page.getByRole('button', { name: /^Materials/ }).click()
-  await page.getByRole('button', { name: /Mark Resolved/ }).click()
-  await expect(page.getByText('This request is resolved.')).toBeVisible()
+  await page.locator('.inbox-row').filter({ hasText: 'Waiting on client' }).first().getByRole('button', { name: 'Open Request' }).click()
+  const actions = page.getByRole('region', { name: 'Server request actions' })
+  await actions.getByRole('button', { name: 'Complete Request' }).click()
+  await expect(actions.getByRole('status')).toContainText('completed')
 }
 
 async function closeJuly(page: Page) {
@@ -85,7 +85,10 @@ async function resetDemoData(page: Page, label: string) {
 
 test.describe('Reset Demo Data', () => {
   test('resets one selected demo company and refreshes the browser state in place', async ({ page }) => {
-    const { demoEntries, demoPayments, monthEnd, unexpected } = await start(page)
+    const clientRequests = new FakeClientRequests()
+    const scope = { source: 'demo' as const, clientId: DEMO_CLIENT_ID }
+    const created = await clientRequests.store.create(scope, { requestType: 'Transaction Question', question: 'Home Depot question', priority: 'High' }, 'Waiting for Client', {})
+    const { demoEntries, demoPayments, monthEnd, unexpected } = await start(page, { clientRequests })
 
     await recordPartialInvoicePayment(page)
     await addMissingCharge(page)
@@ -124,7 +127,8 @@ test.describe('Reset Demo Data', () => {
 
     await nav(page, /Client Requests/).click()
     const request = page.locator('.request-card').filter({ hasText: 'Home Depot' })
-    await expect(request).toContainText('Waiting for Client')
+    await expect(request).toContainText('Completed')
+    expect((await clientRequests.store.get(scope, created.request.id))?.request.status).toBe('Completed')
 
     expect(unexpected).toEqual([])
   })

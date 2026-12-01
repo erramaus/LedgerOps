@@ -18,6 +18,7 @@ test.describe('Transaction review priorities', () => {
 
   test('All clients no longer flags every transaction of $1,000 or more', async ({ page }) => {
     await open(page)
+    await expect(metric(page, 'Transactions to review')).toHaveText(/^\d+$/)
     const transactions = Number(await metric(page, 'Transactions to review').innerText())
     expect(transactions).toBeLessThan(142)
 

@@ -61,11 +61,14 @@ export function useMonthEnd(args: Args): MonthEndView {
   const [actionError, setActionError] = useState<string | null>(null);
   const [reloadCount, setReloadCount] = useState(0);
   const latest = useRef(0);
+  const snapshot = useMemo(() => ({}), [enabled, source, client.id, key, today, reloadCount, refreshToken, demoTransactions, requests, quickBooksData, ledger]);
+  const [startedSnapshot, setStartedSnapshot] = useState<object | null>(null);
 
   useEffect(() => {
     if (!enabled) return;
     const run = ++latest.current;
     setStatus("loading");
+    setStartedSnapshot(snapshot);
     setError(null);
     (async () => {
       const [recordsResult, recordResult, historyResult, storageResult] = await Promise.allSettled([
@@ -136,7 +139,7 @@ export function useMonthEnd(args: Args): MonthEndView {
       latest.current += 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, source, client.id, key, today, reloadCount, refreshToken, demoTransactions, requests, quickBooksData, ledger]);
+  }, [snapshot]);
 
   const inputs = useMemo(() => (base ? { ...base, signoffs: record?.signoffs ?? {}, closing: record?.closing } : null), [base, record]);
   const checklist = useMemo(() => (inputs ? buildChecklist(inputs) : null), [inputs]);
@@ -158,7 +161,7 @@ export function useMonthEnd(args: Args): MonthEndView {
   }, []);
 
   return {
-    status, error, checklist, record, history, storage, busy, actionError,
+    status: enabled && startedSnapshot !== snapshot ? "loading" : status, error, checklist, record, history, storage, busy, actionError,
     clearActionError: () => setActionError(null),
     signOff: (step, note, review) => run(() => monthEndService.signOff(recordId, { step, note, ...review, clientName: client.name, expectedVersion: record?.version ?? 0 })),
     withdraw: (step) => run(() => monthEndService.clearSignOff(recordId, step, record?.version ?? 0)),

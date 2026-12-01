@@ -150,7 +150,7 @@ export function MonthEnd({
       {status === "error" && <div className="data-state-message error" role="alert">{view.error} <button className="text-button" onClick={view.reload}>Try again</button></div>}
       {view.actionError && <div className="data-state-message error" role="alert">{view.actionError}</div>}
 
-      {checklist && status !== "error" && (
+      {checklist && status === "ready" && (
         <>
           <section className={`me-summary ${closed ? "closed" : checklist.readyToClose ? "ready" : "open"}`} data-testid="month-summary">
             <div>

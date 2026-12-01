@@ -1,5 +1,6 @@
 import { expect, type Page, type Route } from '@playwright/test'
 import express from 'express'
+import { Agent, createServer } from 'node:http'
 import request from 'supertest'
 import { buildAdditionalDemoMonthEndRecords, buildAdditionalDemoReconciliations, buildDemoMonthEndRecords, buildDemoReconciliations } from '../shared/demoMonthEnd'
 import type { QbReportJson } from '../shared/qbReports'
@@ -30,6 +31,8 @@ export const CSRF_TOKEN = 'csrf-e2e-token'
 export class FakeClientRequests {
   readonly store = new MemoryClientRequestStore()
   readonly app = express()
+  private readonly server = createServer(this.app)
+  private readonly agent = new Agent({ keepAlive: true })
   failLoads = false
   reads: string[] = []
   writes: string[] = []
@@ -38,13 +41,26 @@ export class FakeClientRequests {
     this.app.use('/demo', createClientRequestRouter('demo', this.store))
     this.app.use('/quickbooks', createClientRequestRouter('quickbooks', this.store))
   }
+  async start() {
+    await new Promise<void>((resolve, reject) => {
+      this.server.once('error', reject)
+      this.server.listen(0, '127.0.0.1', () => {
+        this.server.removeListener('error', reject)
+        resolve()
+      })
+    })
+  }
+  close() {
+    this.agent.destroy()
+    this.server.close()
+  }
   async handle(method: string, path: string, body: unknown, csrf?: string) {
     if (method === 'GET') this.reads.push(path)
     else this.writes.push(path)
     if (method !== 'GET' && csrf !== CSRF_TOKEN) return { status: 403, json: { error: 'Invalid CSRF token.' } }
     if (this.failLoads) return { status: 503, json: { error: 'Client request server unavailable.' } }
-    const agent = request(this.app)
-    const test = method === 'GET' ? agent.get(path) : method === 'POST' ? agent.post(path) : method === 'PUT' ? agent.put(path) : agent.patch(path)
+    const agent = request(this.server)
+    const test = (method === 'GET' ? agent.get(path) : method === 'POST' ? agent.post(path) : method === 'PUT' ? agent.put(path) : agent.patch(path)).agent(this.agent)
     const response = method === 'GET' ? await test : await test.send((body ?? {}) as object)
     return { status: response.status, json: response.body }
   }
@@ -277,6 +293,8 @@ export async function mockApp(page: Page, options: { authenticated?: boolean; de
   const reviewDecisions = new FakeReviewDecisions()
   const automation = options.automation ?? new FakeAutomation()
   const clientRequests = options.clientRequests ?? new FakeClientRequests()
+  await Promise.all([clientRequests.start(), monthEnd.start()])
+  page.once('close', () => { clientRequests.close(); monthEnd.close() })
   const unexpected: string[] = []
   const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
   await page.clock.setFixedTime(new Date(`${TODAY}T12:00:00Z`))
@@ -546,6 +564,8 @@ export class FakeMonthEnd {
   badCsrf = 0
   mutations = 0
   private app: express.Express
+  private server: ReturnType<typeof createServer>
+  private readonly agent = new Agent({ keepAlive: true })
 
   constructor(reconciliations: FakeReconciliations) {
     const quickbooks = { getAccounts: async () => accounts.map((account) => ({ quickBooksId: account.quickBooksId, name: account.name, accountType: account.accountType, active: account.active })) }
@@ -556,6 +576,21 @@ export class FakeMonthEnd {
       next()
     })
     this.app.use('/api/month-end', createMonthEndRouter({ store: this.store, reconciliations: reconciliations.asStore(), quickbooks, now: () => Date.parse(`${TODAY}T12:00:00Z`) }))
+    this.server = createServer(this.app)
+  }
+
+  async start() {
+    await new Promise<void>((resolve, reject) => {
+      this.server.once('error', reject)
+      this.server.listen(0, '127.0.0.1', () => {
+        this.server.removeListener('error', reject)
+        resolve()
+      })
+    })
+  }
+  close() {
+    this.agent.destroy()
+    this.server.close()
   }
 
   async seedDemo() {
@@ -570,8 +605,8 @@ export class FakeMonthEnd {
     }
     if (method !== 'GET') this.mutations += 1
     const target = `${url.pathname}${url.search}`
-    const agent = request(this.app)
-    const response = method === 'GET' ? await agent.get(target) : await agent.post(target).send((body ?? {}) as object)
+    const agent = request(this.server)
+    const response = method === 'GET' ? await agent.get(target).agent(this.agent) : await agent.post(target).agent(this.agent).send((body ?? {}) as object)
     return { status: response.status, json: response.body }
   }
 }

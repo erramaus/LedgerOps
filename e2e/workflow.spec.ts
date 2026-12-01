@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { confirmReview, FakeMonthEnd, FakeReconciliations, mockApp } from './support'
+import { confirmReview, FakeClientRequests, FakeMonthEnd, FakeReconciliations, mockApp } from './support'
 
 /**
  * A professional bookkeeper's working day in Demo Data, using only the visible interface.
@@ -27,7 +27,10 @@ async function start(page: Page) {
   })
   const reconciliations = new FakeReconciliations()
   const monthEnd = new FakeMonthEnd(reconciliations)
-  const harness = await mockApp(page, { reconciliations, monthEnd })
+  const clientRequests = new FakeClientRequests()
+  await clientRequests.store.create({ source: 'demo', clientId: 'smith-construction' }, { requestType: 'Transaction Question', question: 'Northstar Electric question', priority: 'High' }, 'Waiting for Client', {})
+  await clientRequests.store.create({ source: 'demo', clientId: 'abc-plumbing' }, { requestType: 'Transaction Question', question: 'ABC purchase question', priority: 'High' }, 'Waiting for Client', {})
+  const harness = await mockApp(page, { reconciliations, monthEnd, clientRequests })
   reconciliations.seedDemo()
   await monthEnd.seedDemo()
   await page.goto('./')
@@ -137,12 +140,20 @@ test.describe('a bookkeeper works through the whole month in Demo Data', () => {
       const questionsBefore = await number(inboxCard(page, 'Client questions'))
       expect(questionsBefore).toBeGreaterThan(0)
       await page.locator('.filter-row').getByRole('button', { name: /^Client Requests/ }).click()
-      await page.locator('.inbox-row').filter({ hasText: 'Waiting on client' }).first().click()
-      await expect(page.getByRole('heading', { name: /Question for the client/ })).toBeVisible()
-      await page.getByRole('button', { name: /^Materials/ }).click()
-      await expect(page.locator('.answer-box')).toContainText('Materials')
-      await page.getByRole('button', { name: /Mark Resolved/ }).click()
-      await expect(page.getByText('This request is resolved.')).toBeVisible()
+      await page.locator('.inbox-row').filter({ hasText: 'ABC purchase question' }).getByRole('button', { name: 'Open Request' }).click()
+      await page.getByRole('button', { name: 'All requests' }).click()
+      await page.getByRole('button', { name: /Simulated Client View/ }).click()
+      await page.getByTestId('request-card').filter({ hasText: 'ABC purchase question' }).getByRole('button', { name: 'View Request' }).click()
+      let actions = page.getByRole('region', { name: 'Server request actions' })
+      await actions.getByLabel('Simulated response').fill('Materials')
+      await actions.getByRole('button', { name: 'Send simulated response' }).click()
+      await expect(actions.getByRole('status')).toContainText('Message saved')
+      await page.getByRole('button', { name: 'All requests' }).click()
+      await page.getByRole('button', { name: /Bookkeeper View/ }).click()
+      await page.getByTestId('request-card').filter({ hasText: 'ABC purchase question' }).getByRole('button', { name: /Review Response|View Request/ }).click()
+      actions = page.getByRole('region', { name: 'Server request actions' })
+      await actions.getByRole('button', { name: 'Complete Request' }).click()
+      await expect(actions.getByRole('status')).toContainText('completed')
       await nav(page, /Inbox/).click()
       expect(await number(inboxCard(page, 'Client questions'))).toBe(questionsBefore - 1)
     })

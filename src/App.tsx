@@ -30,7 +30,6 @@ import {
   countByClient,
   filterTasks,
   isReviewTask,
-  scopeRequests,
   sortTasks,
   summarizeTasks,
   taskButtonLabel,
@@ -106,6 +105,7 @@ import { downloadLegacyAutomationExport, readRecurringDecisions, writeRecurringD
 import { automationService, AutomationApiError, type AutomationActivityInput, type AutomationRuleDraft, type ServerAutomationRule } from "./services/automationService";
 import { downloadLegacyClientRequests } from "./services/clientRequestLegacyExport";
 import { ClientRequestApiError, clientRequestService, confirmCreatedRequest } from "./services/clientRequestService";
+import { loadRequestQueue } from "./services/clientRequestQueue";
 import type { RequestInput } from "../server/clientRequestStore";
 import { documentViewData, requestViewData } from "./services/clientRequestViewData";
 import { buildAutomationTasks } from "./services/automationReminders";
@@ -218,6 +218,7 @@ type ReviewSource = "demo" | "quickbooks";
 type QuickBooksReviewData = { transactions: LedgerTransaction[]; accounts: LedgerAccount[]; invoices: LedgerInvoice[]; bills: LedgerBill[] };
 
 const seededBaseRequests = clientRequests.map(normalizeRequest);
+const emptyQueueRequests: ClientRequest[] = [];
 
 function companyPortalRequests(company: NonNullable<ReturnType<typeof getAdditionalDemoCompany>>) {
   return companyRequests(company).map((request) =>
@@ -1136,13 +1137,8 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   const openRequestRow = (request: ClientRequest) => {
     if (source === "demo" && !selectedClient) {
       const owner = clients.find((client) => client.id === request.clientId);
-      if (owner) {
-        selectClient(owner);
-        setSelectedRequest(request);
-        return;
-      }
+      if (owner) selectClient(owner);
     }
-    setSelectedRequest(request);
   };
 
   // An empty message sends a saved draft as it is; otherwise the message is added to the thread.
@@ -1416,16 +1412,34 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   };
 
   const source = appDataSource;
-  const scopedRequests = useMemo(() => {
-    if (source !== "demo") return scopeRequests(requests, source).map(normalizeRequest);
-    // The ABC Plumbing books (also the working set behind All clients) only see ABC's own requests.
-    if (!activeDemoCompany) return scopeRequests(requests, source).filter((request) => request.clientId === demoClient.id).map(normalizeRequest);
-    const saved = requests.filter((request) => request.clientId === activeDemoCompany.clientId);
-    const byId = new Map(saved.map((request) => [request.id, request]));
-    const scenarios = companyPortalRequests(activeDemoCompany).map((request) => byId.get(request.id) ?? request);
-    const scenarioIds = new Set(scenarios.map((request) => request.id));
-    return [...scenarios, ...saved.filter((request) => !scenarioIds.has(request.id))].map(normalizeRequest);
-  }, [requests, source, activeDemoCompany]);
+  const [queueRequestRevision, setQueueRequestRevision] = useState(0);
+  const [queueRequestResult, setQueueRequestResult] = useState<{ key: string; requests: ClientRequest[]; error?: string } | null>(null);
+  const queueRequestsEnabled = ["Dashboard", "Inbox", "Clients", "Bookkeeping Review", "Transactions", "Month End"].includes(view);
+  const queueRequestKey = JSON.stringify([source, source === "quickbooks" ? sandboxName : "", requestListRevision, queueRequestRevision]);
+  useEffect(() => {
+    if (!queueRequestsEnabled) { setQueueRequestResult(null); return; }
+    let active = true;
+    const queueClients = source === "demo"
+      ? baseClients.map((client) => ({ id: client.id, name: client.name }))
+      : [{ id: QUICKBOOKS_CLIENT_ID, name: sandboxName }];
+    void loadRequestQueue(source, queueClients).then((loaded) => {
+      if (active) setQueueRequestResult({ key: queueRequestKey, requests: loaded });
+    }, (failure: unknown) => {
+      if (active) setQueueRequestResult({ key: queueRequestKey, requests: [], error: failure instanceof Error ? failure.message : "Client requests could not be loaded." });
+    });
+    return () => { active = false; };
+  }, [queueRequestsEnabled, queueRequestKey, source, sandboxName]);
+  const queueRequestCurrent = queueRequestResult?.key === queueRequestKey ? queueRequestResult : null;
+  const queueRequests = queueRequestCurrent?.requests ?? emptyQueueRequests;
+  const queueRequestReady = Boolean(queueRequestCurrent && !queueRequestCurrent.error);
+  const queueRequestNotice = queueRequestCurrent?.error
+    ? <div role="alert" className="data-state-message error">Client requests could not be loaded: {queueRequestCurrent.error} <button className="secondary-button" onClick={() => setQueueRequestRevision((value) => value + 1)}>Retry</button></div>
+    : !queueRequestReady ? <p role="status" className="data-state-message">Loading client requests...</p>
+      : !queueRequests.some((request) => !selectedClient || source !== "demo" || request.clientId === selectedClient.id)
+        ? <p className="data-state-message">No server requests in this scope.</p> : null;
+  const scopedRequests = useMemo(() => queueRequests.filter((request) =>
+    request.clientId === (source === "demo" ? activeDemoClientId : QUICKBOOKS_CLIENT_ID)),
+  [queueRequests, source, activeDemoClientId]);
   const scopedDocuments = useMemo(() => {
     if (source !== "demo") return [];
     if (activeDemoCompany) {
@@ -1439,32 +1453,35 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
     return documents;
   }, [activeDemoCompany, documents, source]);
   // The Client Requests page: every demo company's requests under All clients, one company's when a client is selected.
-  const allDemoRequests = useMemo(() => scopeRequests(requests, "demo").map(normalizeRequest), [requests]);
+  const allDemoRequests = source === "demo" ? queueRequests : emptyQueueRequests;
   const transactions = useMemo(
     () => rawTransactions.map((transaction) => relevantTransactionStatus(transaction, scopedRequests)),
     [rawTransactions, scopedRequests],
   );
   const tabTransactions = useMemo(
-    () => selectedClient ? transactions : allClientTransactions.map((transaction) => relevantTransactionStatus(transaction, requests)),
-    [selectedClient, transactions, allClientTransactions, requests],
+    () => selectedClient ? transactions : allClientTransactions.map((transaction) =>
+      relevantTransactionStatus(transaction, queueRequests.filter((request) => request.clientId === transaction.clientId))),
+    [selectedClient, transactions, allClientTransactions, queueRequests],
   );
   const clientNameById = useMemo(() => Object.fromEntries(baseClients.map((client) => [client.id, client.name])), [baseClients]);
   // The client and month are chosen once here, so every workflow keeps showing the same ones.
   const monthEndClient = source === "demo" ? { id: (selectedClient ?? demoClient).id, name: (selectedClient ?? demoClient).name } : { id: QUICKBOOKS_CLIENT_ID, name: sandboxName };
   const todayIso = localIsoDate(currentDate);
+  const queueScopedRequests = useMemo(() => queueRequests.filter((request) => request.clientId === monthEndClient.id), [queueRequests, monthEndClient.id]);
+  const queueTransactions = useMemo(() => rawTransactions.map((transaction) => relevantTransactionStatus(transaction, queueScopedRequests)), [rawTransactions, queueScopedRequests]);
   const monthEndView = useMonthEnd({
-    enabled: view === "Month End" || (source === "demo" && (view === "Dashboard" || view === "Clients")),
+    enabled: queueRequestReady && (view === "Month End" || (source === "demo" && (view === "Dashboard" || view === "Clients"))),
     source,
     client: monthEndClient,
     period,
     today: todayIso,
-    demoTransactions: transactions,
+    demoTransactions: queueTransactions,
     ledger: source === "demo" ? ledger : undefined,
-    requests: scopedRequests,
+    requests: queueScopedRequests,
     quickBooksData: reviewData,
     refreshToken: `${view}:${demoResetRevision}`,
   });
-  const monthEndItemsNow = toMonthEndItems(monthEndView.checklist);
+  const monthEndItemsNow = toMonthEndItems(monthEndView.status === "ready" ? monthEndView.checklist : null);
   // Demo records are scoped to the selected fictional company; unselected clients contribute summary tasks only.
   const queueAvailable = source === "demo" || reviewData !== null;
   const dataClient = activeDemoClient ?? demoClient;
@@ -1490,7 +1507,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
     return [demoClient.id, ...ADDITIONAL_DEMO_CLIENT_IDS].filter((id) => id !== dataClient.id).flatMap((id) => {
       const company = getAdditionalDemoCompany(id);
       const name = company?.clientName ?? demoClient.name;
-      const clientRequests = allDemoRequests.filter((request) => request.clientId === id);
+      const clientRequests = queueRequests.filter((request) => request.clientId === id);
       const clientTransactions = allClientTransactions.filter((transaction) => transaction.clientId === id).map((transaction) => relevantTransactionStatus(transaction, clientRequests));
       return [{
         client: { id, name },
@@ -1505,25 +1522,32 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
       }];
     });
   }, // eslint-disable-next-line react-hooks/exhaustive-deps
-  [source, dataClient.id, allDemoRequests, allClientTransactions, paymentBooks, demoEntries, todayIso]);
+  [source, dataClient.id, queueRequests, allClientTransactions, paymentBooks, demoEntries, todayIso]);
   // Each other company's month-end checks come from its own stored reconciliations and sign-offs. Until they load (or if they cannot be read) the static, never-complete list stands in.
   const otherClientContexts = useMemo<ClientMonthEndContext[]>(() => otherClientBase.map((item) => {
     const company = getAdditionalDemoCompany(item.client.id);
     return { id: item.client.id, name: item.client.name, ledger: mergeDemoPayments(paymentBooks, mergeDemoJournals(journalRecords, mergedLedger(demoEntries, company?.ledger, item.client.id), item.client.id), item.client.id), transactions: item.transactions, requests: item.requests };
   }), [otherClientBase, paymentBooks, journalRecords, demoEntries]);
-  const otherClientMonthEnd = useClientsMonthEnd({ enabled: source === "demo" && !selectedClient && ["Dashboard", "Clients", "Inbox", "Bookkeeping Review"].includes(view), contexts: otherClientContexts, period, today: todayIso, refreshToken: `${view}:${demoResetRevision}` });
+  const otherClientMonthEnd = useClientsMonthEnd({ enabled: queueRequestReady && source === "demo" && !selectedClient && ["Dashboard", "Clients", "Inbox", "Bookkeeping Review"].includes(view), contexts: otherClientContexts, period, today: todayIso, refreshToken: `${view}:${demoResetRevision}` });
   const otherClientRecords = useMemo<ClientRecords[]>(() => otherClientBase.map((item) => {
     const stored = otherClientMonthEnd[item.client.id];
     return stored ? { ...item, monthEnd: stored } : item;
   }), [otherClientBase, otherClientMonthEnd]);
+  const queueRecords = (client: ClientRecords): ClientRecords => {
+    const clientRequests = queueRequests.filter((request) => request.clientId === client.client.id);
+    const originalTransactions = source === "demo"
+      ? (client.client.id === records.client.id ? rawTransactions : allClientTransactions.filter((transaction) => transaction.clientId === client.client.id))
+      : client.transactions;
+    return { ...client, requests: clientRequests, transactions: originalTransactions.map((transaction) => relevantTransactionStatus(transaction, clientRequests)) };
+  };
   const otherClientTasks = otherClientRecords.flatMap((client) => {
-    const detailed = buildWorkTasks(client);
+    const detailed = buildWorkTasks(queueRecords(client));
     // Until ABC Plumbing's stored month-end state is read, its summary figure stands in rather than implying it is finished.
     if (client.client.id !== demoClient.id || otherClientMonthEnd[client.client.id]) return detailed;
     const summary = clients.find((item) => item.id === client.client.id);
     return [...detailed, ...(summary ? buildSummaryTasks([summary]).filter((task) => task.kind === "summary-month-end") : [])];
   });
-  const baseTasks = queueAvailable ? [...buildWorkTasks(records), ...otherClientTasks].map((task) => {
+  const baseTasks = queueAvailable ? [...buildWorkTasks(queueRecords(records)), ...otherClientTasks].map((task) => {
     if (task.kind !== "uncategorized" || !task.recordId) return task;
     const match = ruleSuggestionMap.get(task.recordId);
     return match ? { ...task, priority: match.rule.reviewPriority, issue: "Uncategorized transaction with rule suggestion", description: `${task.description} Rule "${match.rule.name}" suggests ${match.rule.category}.`, automationId: match.rule.id, status: "Ready to review" as const } : task;
@@ -1598,12 +1622,13 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   const showNoDetail = Boolean(activeClient) && !hasDetail && detailViews.includes(view);
   const scopeName = source === "demo" ? activeClient?.name ?? demoClient.name : sandboxName;
   const clientMonthEnd = (client: Client) => {
+    if (!queueRequestReady) return null;
     if (client.id !== demoClient.id && !ADDITIONAL_DEMO_CLIENT_IDS.includes(client.id)) return null;
-    if (selectedClient?.id === client.id && monthEndView.checklist) return completionPercent(monthEndView.checklist);
+    if (selectedClient?.id === client.id) return monthEndView.status === "ready" && monthEndView.checklist ? completionPercent(monthEndView.checklist) : null;
     const stored = otherClientMonthEnd[client.id];
     return stored ? monthEndPercent(stored) : client.monthEnd;
   };
-  const openedMonthEnd = source === "demo" ? (selectedClient ? clientMonthEnd(selectedClient) : null) : monthEndView.checklist ? completionPercent(monthEndView.checklist) : null;
+  const openedMonthEnd = source === "demo" ? (selectedClient ? clientMonthEnd(selectedClient) : null) : monthEndView.status === "ready" && monthEndView.checklist ? completionPercent(monthEndView.checklist) : null;
 
   const entryTools: EntryTools | undefined = source === "demo"
     ? {
@@ -1639,7 +1664,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
       return;
     }
     if (task.requestId) {
-      setSelectedRequest((source === "demo" ? allDemoRequests : scopedRequests).find((item) => item.id === task.requestId) ?? null);
+      setSelectedRequest(queueRequests.find((item) => item.id === task.requestId && item.clientId === task.clientId) ?? null);
       setView("Client Requests");
       return;
     }
@@ -1764,6 +1789,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
         </header>
 
         {scopeViews.includes(view) && <ScopeNotice source={source} client={activeClient} />}
+        {queueRequestsEnabled && queueRequestNotice}
 
         {showNoDetail && activeClient ? (
           <NoDetailNotice
@@ -1778,11 +1804,11 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
             companyOpen={source === "quickbooks" && companyOpen}
             companyName={source === "quickbooks" ? sandboxName : ""}
             source={source}
-            available={queueAvailable}
+            available={queueAvailable && queueRequestReady}
             tasks={visibleTasks}
             clientTaskCounts={countByClient(allTasks)}
             clients={clients}
-            monthEndProgress={openedMonthEnd}
+            monthEndProgress={queueRequestReady ? openedMonthEnd : null}
             quickBooksAccounts={quickBooksAccounts}
             accountLoading={quickBooksAccountsLoading}
             accountError={quickBooksAccountsError}
@@ -1810,25 +1836,27 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
             source={source}
             clients={clients}
             tasks={allTasks}
-            available={queueAvailable}
+            available={queueAvailable && queueRequestReady}
             companyName={sandboxName}
             connected={quickBooksStatus.connected}
             period={period}
             today={todayIso}
             monthEndFor={clientMonthEnd}
-            monthEndLive={(client) => (selectedClient?.id === client.id && Boolean(monthEndView.checklist)) || Boolean(otherClientMonthEnd[client.id])}
+            monthEndLive={(client) => queueRequestReady && ((selectedClient?.id === client.id && monthEndView.status === "ready" && Boolean(monthEndView.checklist)) || Boolean(otherClientMonthEnd[client.id]))}
             onOpen={openClient}
             onOpenReconcile={(client) => { selectClient(client); setView("Reconcile"); }}
             onOpenCompany={openCompany}
           />
         ) : view === "Bookkeeping Review" ? (
-          <BookkeepingReview source={source} rows={buildFindingRows({ source, live: visibleTasks.filter(isAccountingFinding), dismissed: dismissedFindings.filter(isAccountingFinding), decisions: decisionsForReview, records: sourceRecordsFor, detailClientId: source === "demo" && !activeClient ? null : records.client.id })} history={decisionsForReview.filter((decision) => decision.source === source && (!activeClient || decision.clientId === activeClient.id))} decisionStatus={reviewDecisionStatus} decisionDurable={reviewDecisionDurable} decisionError={reviewDecisionError} onRetryDecisions={() => void loadReviewDecisions(reviewSource)} available={queueAvailable} loading={reviewLoading} error={reviewError} today={localIsoDate(currentDate)} selectedRecurring={selectedRecurring} onBackRecurring={() => setSelectedRecurring(null)} onResolveRecurring={resolveRecurringReminder} onSourceChange={changeAppDataSource} onReview={reviewFinding} onDismiss={(task, reason) => recordReviewDecision(task, "dismissed", reason)} onReopen={(task) => recordReviewDecision(task, "reopened")} />
+          <BookkeepingReview source={source} rows={buildFindingRows({ source, live: visibleTasks.filter(isAccountingFinding), dismissed: dismissedFindings.filter(isAccountingFinding), decisions: decisionsForReview, records: sourceRecordsFor, detailClientId: source === "demo" && !activeClient ? null : records.client.id })} history={decisionsForReview.filter((decision) => decision.source === source && (!activeClient || decision.clientId === activeClient.id))} decisionStatus={reviewDecisionStatus} decisionDurable={reviewDecisionDurable} decisionError={reviewDecisionError} onRetryDecisions={() => void loadReviewDecisions(reviewSource)} available={queueAvailable && queueRequestReady} loading={reviewLoading} error={reviewError} today={localIsoDate(currentDate)} selectedRecurring={selectedRecurring} onBackRecurring={() => setSelectedRecurring(null)} onResolveRecurring={resolveRecurringReminder} onSourceChange={changeAppDataSource} onReview={reviewFinding} onDismiss={(task, reason) => recordReviewDecision(task, "dismissed", reason)} onReopen={(task) => recordReviewDecision(task, "reopened")} />
         ) : view === "Inbox" ? (
-          <Inbox tasks={visibleTasks} source={source} available={queueAvailable} loading={reviewLoading} error={reviewError} scopeLabel={activeClient?.name ?? (source === "demo" ? "All clients" : sandboxName)} today={localIsoDate(currentDate)} onOpenTask={openTask} />
+          <Inbox tasks={visibleTasks} source={source} available={queueAvailable && queueRequestReady} loading={reviewLoading} error={reviewError} scopeLabel={activeClient?.name ?? (source === "demo" ? "All clients" : sandboxName)} today={localIsoDate(currentDate)} onOpenTask={openTask} />
+        ) : (view === "Transactions" || view === "Month End") && !queueRequestReady ? (
+          <div className="page-content"><p>Request-dependent information is unavailable until the server requests load.</p></div>
         ) : view === "Transactions" ? (
           <Transactions
             transactions={tabTransactions}
-            quickBooksTransactions={quickBooksTransactions}
+            quickBooksTransactions={quickBooksTransactions.map((transaction) => relevantTransactionStatus(transaction, scopedRequests))}
             source={appDataSource}
             clientId={activeClient?.id ?? null}
             scopeLabel={activeClient?.name ?? (appDataSource === "demo" ? "All clients" : sandboxName)}
@@ -1846,6 +1874,13 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
             onReload={reloadQuickBooksTransactions}
             onRequestInformation={createRequest}
             onCreateQuickBooksRequest={createQuickBooksRequest}
+            requests={queueRequests}
+            onOpenRequest={(request) => {
+              const owner = source === "demo" ? clients.find((client) => client.id === request.clientId) : undefined;
+              if (owner && owner.id !== selectedClient?.id) selectClient(owner);
+              setSelectedRequest(request);
+              setView("Client Requests");
+            }}
             onLogSuggestion={logAutomation}
           />
         ) : view === "Reconcile" ? (
@@ -2225,7 +2260,7 @@ function Dashboard({
       <AccountSourceSwitch source={source} onChange={onSourceChange} />
       {loading && <div className="data-state-message">Loading QuickBooks Sandbox data...</div>}
       {error && <div className="data-state-message error">{error}</div>}
-      {!available && !loading && !error && <div className="data-state-message">{NOT_AVAILABLE}: QuickBooks Sandbox data has not been loaded. Connect in Settings to see real figures.</div>}
+      {source === "quickbooks" && !available && !loading && !error && <div className="data-state-message">QuickBooks Sandbox data or client requests are not available.</div>}
       <section className="metrics-grid grouped" aria-label="Bookkeeping overview">
         <div className="metric-group">
           <h3 className="metric-group-title">Clients</h3>
@@ -2280,13 +2315,13 @@ function Dashboard({
             clients.map((item) => {
               const open = clientTaskCounts[item.id] ?? 0;
               return (
-                <button className="client-card" key={item.id} onClick={() => onOpen(item)} aria-label={`Open ${item.name}: ${open === 0 ? "all clear" : `${open} outstanding`}`}>
+                <button className="client-card" key={item.id} onClick={() => onOpen(item)} aria-label={`Open ${item.name}: ${!available ? NOT_AVAILABLE : open === 0 ? "all clear" : `${open} outstanding`}`}>
                   <div className="company-avatar">{item.initials}</div>
                   <div className="client-info">
                     <strong>{item.name}</strong>
-                    <span>{open === 0 ? "No outstanding tasks" : `${open} outstanding ${open === 1 ? "task" : "tasks"}`}</span>
+                    <span>{!available ? "Task counts unavailable" : open === 0 ? "No outstanding tasks" : `${open} outstanding ${open === 1 ? "task" : "tasks"}`}</span>
                   </div>
-                  <span className={`client-status ${open === 0 ? "clear" : "attention"}`}>{open === 0 ? "All clear" : "Needs attention"}</span>
+                  <span className={`client-status ${available && open === 0 ? "clear" : "attention"}`}>{!available ? NOT_AVAILABLE : open === 0 ? "All clear" : "Needs attention"}</span>
                   <span className="task-action">Open <span aria-hidden="true">→</span></span>
                 </button>
               );
@@ -2766,7 +2801,7 @@ function Inbox({
       </section>
       {loading && <div className="data-state-message">Loading QuickBooks Sandbox data...</div>}
       {error && <div className="data-state-message error">{error}</div>}
-      {!available && !loading && !error && <div className="data-state-message">{NOT_AVAILABLE}: QuickBooks Sandbox data has not been loaded. Connect in Settings to see real tasks.</div>}
+      {source === "quickbooks" && !available && !loading && !error && <div className="data-state-message">QuickBooks Sandbox data or client requests are not available.</div>}
       <div className="filter-row" aria-label="Inbox filters">
         {inboxTypeFilters.map((option) => (
           <button
@@ -2775,7 +2810,7 @@ function Inbox({
             onClick={() => setType(option)}
           >
             {option}
-            <span>{typeCount(option)}</span>
+            <span>{figure(typeCount(option))}</span>
           </button>
         ))}
       </div>
@@ -2888,9 +2923,14 @@ function ServerClientRequests(props: Parameters<typeof ClientRequests>[0] & { co
   const [revision, setRevision] = useState(0);
   const [loaded, setLoaded] = useState<{ key: string; requests: ClientRequest[]; documents: ClientDocument[]; durable: boolean } | null>(null);
   const [error, setError] = useState<{ key: string; message: string } | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(props.selectedRequest?.id ?? null);
   const [mode, setMode] = useState<"bookkeeper" | "client">("bookkeeper");
   const [exportError, setExportError] = useState(false);
+  useEffect(() => {
+    if (props.selectedRequest) props.onBack();
+    // The parent selection is a one-time navigation target.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const refreshRequest = async (item: ClientRequest) => {
     if (!item.clientId || source !== "demo") throw new Error("The demo request scope is unavailable.");
     const details = await clientRequestService.get({ source: "demo", clientId: item.clientId }, item.id);
@@ -4460,6 +4500,8 @@ function Transactions({
   onReload,
   onRequestInformation,
   onCreateQuickBooksRequest,
+  requests,
+  onOpenRequest,
   onLogSuggestion,
 }: {
   transactions: Transaction[];
@@ -4481,6 +4523,8 @@ function Transactions({
   onReload: (transaction: Transaction) => Promise<void>;
   onRequestInformation: (transaction: Transaction) => void;
   onCreateQuickBooksRequest: (transaction: LedgerTransaction, question: string) => void;
+  requests: ClientRequest[];
+  onOpenRequest: (request: ClientRequest) => void;
   onLogSuggestion: (event: AutomationActivityInput) => void;
 }) {
   const [filter, setFilter] = useState<StatusFilter>("All");
@@ -4513,7 +4557,7 @@ function Transactions({
   };
   const showClient = clientIdsIn(filteredTransactions).length > 1;
   if (selectedTransaction) {
-    const current = everything.find((item) => item.id === selectedTransaction.id) ?? selectedTransaction;
+    const current = everything.find((item) => item.id === selectedTransaction.id && item.clientId === selectedTransaction.clientId) ?? selectedTransaction;
     return (
       <TransactionReview
         key={current.id}
@@ -4530,6 +4574,9 @@ function Transactions({
         onReload={onReload}
         onRequestInformation={onRequestInformation}
         onCreateQuickBooksRequest={onCreateQuickBooksRequest}
+        requests={requests.filter((request) => request.relatedTransactionId === current.id
+          && request.clientId === (source === "demo" ? current.clientId ?? clientId ?? demoClient.id : QUICKBOOKS_CLIENT_ID))}
+        onOpenRequest={onOpenRequest}
         onLogSuggestion={onLogSuggestion}
       />
     );
@@ -4689,6 +4736,8 @@ function TransactionReview({
   onReload,
   onRequestInformation,
   onCreateQuickBooksRequest,
+  requests,
+  onOpenRequest,
   onLogSuggestion,
 }: {
   transaction: LedgerTransaction;
@@ -4704,6 +4753,8 @@ function TransactionReview({
   onReload: (transaction: Transaction) => Promise<void>;
   onRequestInformation: (transaction: Transaction) => void;
   onCreateQuickBooksRequest: (transaction: LedgerTransaction, question: string) => void;
+  requests: ClientRequest[];
+  onOpenRequest: (request: ClientRequest) => void;
   onLogSuggestion: (event: AutomationActivityInput) => void;
 }) {
   const isQuickBooks = source === "quickbooks";
@@ -4963,6 +5014,14 @@ function TransactionReview({
           )}
           {savedCount > 0 && next && <button className="primary-button" onClick={() => onSelect(next)}>Open next transaction needing review <span>→</span></button>}
           {savedCount > 0 && !next && queue.every((item) => item.id === transaction.id) && !needsAttention(transaction) && <div className="data-state-message" role="status">No more transactions need review in this view.</div>}
+          <section aria-label="Linked client requests">
+            <h3>Linked client requests</h3>
+            {requests.length === 0 ? <p className="muted">No server requests are linked to this transaction.</p>
+              : requests.map((request) => <div key={request.id} className="data-state-message">
+                <span>{request.question} · {request.status}</span>{" "}
+                <button className="secondary-button" onClick={() => onOpenRequest(request)}>Open Request</button>
+              </div>)}
+          </section>
           {showRequestComposer && <div className="confirmation-box"><strong>Ask the client</strong><textarea value={question} onChange={(event) => setQuestion(event.target.value)} /><div><button className="secondary-button" onClick={() => setShowRequestComposer(false)}>Cancel</button><button className="primary-button" onClick={() => { onCreateQuickBooksRequest(transaction, question); setShowRequestComposer(false); }}>Save Request</button></div></div>}
           <button className="secondary-button" disabled onClick={requestInformation}>
             Request More Information <span>→</span>
