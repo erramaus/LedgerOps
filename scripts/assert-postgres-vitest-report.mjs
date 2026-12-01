@@ -144,6 +144,21 @@ for (const [suite, titles] of [
     'enforces foreign keys, uniqueness and membership checks at the database boundary',
     'persists memberships across recreated store connections',
   ]],
+  ['firm client request contract: postgres', [
+    'saves scoped requests, documents, messages and versioned history',
+    'rejects unauthorized clients and guessed or indirect identifiers',
+    'enforces read-only roles and both membership revocations',
+    'serializes competing writes and rejects stale versions',
+    'denies access after revocation and allows it again only after explicit reactivation',
+  ]],
+  ['PostgreSQL firm-owned request constraints', [
+    'upgrades 005 without importing legacy requests',
+    'rolls back migration 006 when an existing later table conflicts',
+    'enforces composite ownership, unique IDs and append-only history',
+    'rolls back the request, message and version when history insertion fails',
+    'waits for a concurrent revocation and denies the subsequent write',
+    'holds membership locks until an already-authorized write commits',
+  ]],
 ]) {
   for (const title of titles) {
     if (!assertions.some((test) => test.status === 'passed'

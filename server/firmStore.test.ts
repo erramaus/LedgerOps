@@ -210,7 +210,7 @@ describe.skipIf(!database.ok)('PostgreSQL firm foundation migration', () => {
     const history = (await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations ORDER BY version')).rows
     const before = (await pool.query('SELECT * FROM demo_entries')).rows
     const requestsBefore = (await pool.query('SELECT * FROM client_requests')).rows
-    expect(await runMigrations(pool)).toEqual([5])
+    expect(await runMigrations(pool, migrations.slice(0, 5))).toEqual([5])
     expect((await pool.query('SELECT * FROM demo_entries')).rows).toEqual(before)
     expect((await pool.query('SELECT * FROM client_requests')).rows).toEqual(requestsBefore)
     expect((await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations WHERE version <= 4 ORDER BY version')).rows).toEqual(history)
@@ -218,7 +218,7 @@ describe.skipIf(!database.ok)('PostgreSQL firm foundation migration', () => {
       const result = await pool.query(`SELECT count(*)::int AS count FROM ${pg.escapeIdentifier(table)}`)
       expect(result.rows[0].count).toBe(0)
     }
-    expect(await runMigrations(pool)).toEqual([])
+    expect(await runMigrations(pool, migrations.slice(0, 5))).toEqual([])
   })
 
   it('rolls back migration 005 when a later table conflicts', async () => {

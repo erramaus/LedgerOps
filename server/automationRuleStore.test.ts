@@ -25,7 +25,7 @@ describe.skipIf(!database.ok)('PostgreSQL automation rule storage', () => {
     const pool = new pg.Pool({ connectionString: schema.url, max: 1 })
     const stores: PostgresAutomationRuleStore[] = []
     active.push({ schema, pool, stores })
-    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5])
+    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5, 6])
     const first = new PostgresAutomationRuleStore(schema.url)
     stores.push(first)
     await Promise.all([first.seedDemo(), first.seedDemo()])

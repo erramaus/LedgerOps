@@ -41,6 +41,10 @@ function checkStatus(status: MembershipStatus) {
 }
 const pair = (...ids: string[]) => JSON.stringify(ids)
 
+export class CompanyAccessError extends Error {
+  constructor() { super('Active client membership and sufficient permission are required.') }
+}
+
 export class MemoryFirmStore implements FirmStore {
   readonly durable = false
   private firms = new Map<string, Firm>()
@@ -116,6 +120,13 @@ export class MemoryFirmStore implements FirmStore {
     const firm = this.firmMembers.get(pair(firmId, userId))
     const client = this.clientMembers.get(pair(firmId, clientId, userId))
     return firm?.status === 'active' && client?.status === 'active' && this.clients.get(clientId)?.firmId === firmId ? { ...firm } : null
+  }
+  withClientAccess<T>(firmId: string, clientId: string, userId: string, write: boolean, work: () => T): T {
+    const firm = this.firmMembers.get(pair(firmId, userId))
+    const client = this.clientMembers.get(pair(firmId, clientId, userId))
+    if (firm?.status !== 'active' || client?.status !== 'active' || this.clients.get(clientId)?.firmId !== firmId
+      || !['owner', 'bookkeeper', 'client_viewer'].includes(firm.role) || (write && firm.role === 'client_viewer')) throw new CompanyAccessError()
+    return work()
   }
   async close() {}
 }
