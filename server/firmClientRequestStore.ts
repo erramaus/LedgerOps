@@ -1,62 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import { CompanyAccessError, MemoryFirmStore, type FirmRole } from './firmStore.js'
-import type { DocumentType } from './clientRequestStore.js'
-import { isValidIsoDate } from '../shared/period.js'
-
-/** Internal context must be constructed from an authenticated server session, never a request body. */
-export type CompanyContext = { firmId: string; clientId: string; userId: string; requireOwner?: true }
-export type FirmRequestStatus = 'Draft' | 'Sent' | 'Waiting for Client' | 'Client Responded' | 'Completed' | 'Needs Follow-Up'
-export type FirmRequest = { id: string; firmId: string; clientId: string; question: string; status: FirmRequestStatus; version: number; createdAt: string; updatedAt: string }
-export type FirmDocument = { id: string; requestId: string; requestVersion: number; name: string; type: DocumentType; date?: string; createdAt: string }
-export type FirmMessage = { id: string; requestId: string; requestVersion: number; message: string; actorId: string; documentIds: string[]; createdAt: string }
-export type FirmActivity = { id: string; requestId: string; requestVersion: number; kind: 'created' | FirmRequestChange['kind']; actorId: string; snapshot: FirmRequest; createdAt: string }
-export type FirmRequestDetails = { request: FirmRequest; documents: FirmDocument[]; messages: FirmMessage[]; activity: FirmActivity[] }
-export type FirmRequestChange =
-  | { kind: 'status-changed'; status: FirmRequestStatus }
-  | { kind: 'document-added'; name: string; type: DocumentType; date?: string }
-  | { kind: 'message-added'; message: string; documentIds: string[] }
-
-export interface FirmClientRequestStore {
-  readonly durable: boolean
-  list(context: CompanyContext): Promise<FirmRequest[]>
-  get(context: CompanyContext, id: string): Promise<FirmRequestDetails | null>
-  create(context: CompanyContext, question: string): Promise<FirmRequestDetails>
-  change(context: CompanyContext, id: string, version: number, change: FirmRequestChange): Promise<FirmRequestDetails | null>
-  close(): Promise<void>
-}
-
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const statuses: readonly FirmRequestStatus[] = ['Draft', 'Sent', 'Waiting for Client', 'Client Responded', 'Completed', 'Needs Follow-Up']
-const documentTypes: readonly DocumentType[] = ['Receipt', 'Bank Statement', 'Credit Card Statement', 'Vendor Invoice', 'Customer Invoice', 'Tax Document', 'Other Supporting Document']
-function validId(id: string) {
-  if (typeof id !== 'string' || !uuid.test(id)) throw new Error('Invalid UUID.')
-}
-function validateContext(context: CompanyContext) {
-  validId(context.firmId); validId(context.clientId); validId(context.userId)
-}
-function text(value: string, max: number) {
-  if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error('Invalid text.')
-  return value.trim()
-}
-function validateChange(change: FirmRequestChange) {
-  if (!change || typeof change !== 'object') throw new Error('Invalid change.')
-  if (change.kind === 'status-changed') {
-    if (!statuses.includes(change.status)) throw new Error('Invalid request status.')
-    if (change.status === 'Completed') throw new Error('Request completion is not supported by this foundation.')
-  } else if (change.kind === 'document-added') {
-    text(change.name, 500)
-    if (!documentTypes.includes(change.type) || (change.date !== undefined && !isValidIsoDate(change.date))) throw new Error('Invalid document metadata.')
-  }
-  else if (change.kind === 'message-added') {
-    text(change.message, 4000)
-    if (!Array.isArray(change.documentIds) || change.documentIds.length > 20 || new Set(change.documentIds).size !== change.documentIds.length) throw new Error('Invalid document IDs.')
-    change.documentIds.forEach(validId)
-  } else throw new Error('Invalid change.')
-}
-function validateVersion(version: number) {
-  if (!Number.isSafeInteger(version) || version < 1 || version >= 2147483647) throw new Error('Invalid version.')
-}
+import { text, validId, validateChange, validateContext, validateVersion } from '../shared/firmClientRequests.js'
+import type { CompanyContext, FirmActivity, FirmClientRequestStore, FirmDocumentType, FirmRequest, FirmRequestChange, FirmRequestDetails, FirmRequestStatus } from '../shared/firmClientRequests.js'
+export type { CompanyContext, FirmActivity, FirmClientRequestStore, FirmDocument, FirmMessage, FirmRequest, FirmRequestChange, FirmRequestDetails, FirmRequestStatus } from '../shared/firmClientRequests.js'
 function activity(request: FirmRequest, actorId: string, kind: FirmActivity['kind']): FirmActivity {
   return { id: randomUUID(), requestId: request.id, requestVersion: request.version, kind, actorId, snapshot: structuredClone(request), createdAt: request.updatedAt }
 }
@@ -148,7 +95,7 @@ export class PostgresFirmClientRequestStore implements FirmClientRequestStore {
   }
   private async details(client: pg.PoolClient, request: FirmRequest): Promise<FirmRequestDetails> {
     const args = [request.firmId, request.clientId, request.id]
-    const documents = await client.query<{ id: string; request_id: string; request_version: number; name: string; document_type: DocumentType; document_date: string | null; created_at: Date }>(
+    const documents = await client.query<{ id: string; request_id: string; request_version: number; name: string; document_type: FirmDocumentType; document_date: string | null; created_at: Date }>(
       'SELECT id,request_id,request_version,name,document_type,document_date::text,created_at FROM firm_request_documents WHERE firm_id=$1 AND client_id=$2 AND request_id=$3 ORDER BY request_version,id', args)
     const messages = await client.query<{ id: string; request_id: string; request_version: number; message: string; actor_id: string; created_at: Date; document_ids: string[] }>(
       `SELECT m.id,m.request_id,m.request_version,m.message,m.actor_id,m.created_at,

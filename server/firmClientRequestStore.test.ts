@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CompanyAccessError, MemoryFirmStore, PostgresFirmStore, type FirmStore } from './firmStore.js'
-import { MemoryFirmClientRequestStore, PostgresFirmClientRequestStore, type CompanyContext, type FirmClientRequestStore } from './firmClientRequestStore.js'
+import { MemoryFirmClientRequestStore, PostgresFirmClientRequestStore } from './firmClientRequestStore.js'
+import type { CompanyContext, FirmClientRequestStore, FirmRequestStatus } from '../shared/firmClientRequests.js'
 import { migrations, runMigrations } from './migrations.js'
 import { createIsolatedSchema, decideFromEnvironment, type IsolatedSchema } from './testDatabase.js'
 
@@ -54,6 +55,7 @@ function contract(label: string, setup: () => Promise<{ firms: FirmStore; reques
       const { context } = await seed(firms)
       const first = await requests.create(context, '  Please provide details.  ')
       expect(first.request).toMatchObject({ firmId: context.firmId, clientId: context.clientId, question: 'Please provide details.', status: 'Draft', version: 1 })
+      expect(first.activity[0]).toMatchObject({ requestId: first.request.id, requestVersion: 1, actorId: context.userId, kind: 'created', snapshot: first.request })
       const doc = await requests.change(context, first.request.id, 1, { kind: 'document-added', name: 'Receipt metadata', type: 'Receipt', date: '2026-08-20' })
       expect(doc?.documents[0]).toMatchObject({ type: 'Receipt', date: '2026-08-20' })
       const message = await requests.change(context, first.request.id, 2, { kind: 'message-added', message: 'Please review', documentIds: [doc!.documents[0].id] })
@@ -61,10 +63,27 @@ function contract(label: string, setup: () => Promise<{ firms: FirmStore; reques
       const updated = await requests.change(context, first.request.id, 3, { kind: 'status-changed', status: 'Sent' })
       expect(updated?.activity.map((item) => item.kind)).toEqual(['created', 'document-added', 'message-added', 'status-changed'])
       expect(updated?.activity.map((item) => item.snapshot.version)).toEqual([1, 2, 3, 4])
+      expect(updated?.activity.every((item) => item.requestId === first.request.id && item.actorId === context.userId && item.requestVersion === item.snapshot.version)).toBe(true)
       expect((await requests.list(context))).toHaveLength(1)
       expect(await requests.get(context, first.request.id)).toEqual(updated)
       await expect(requests.change(context, first.request.id, 4, { kind: 'status-changed', status: 'Completed' })).rejects.toThrow('completion')
       expect((await requests.get(context, first.request.id))?.request.version).toBe(4)
+    })
+    it('validates business rules and preserves history on rejected changes', async () => {
+      const { firms, requests } = await setup()
+      const { context } = await seed(firms)
+      const created = await requests.create(context, 'Question')
+      await expect(requests.create(context, '  ')).rejects.toThrow('Invalid text')
+      await expect(requests.change(context, created.request.id, 0, { kind: 'status-changed', status: 'Sent' })).rejects.toThrow('Invalid version')
+      await expect(requests.change(context, created.request.id, 1, { kind: 'message-added', message: '  ', documentIds: [] })).rejects.toThrow('Invalid text')
+      await expect(requests.change(context, created.request.id, 1, { kind: 'message-added', message: 'Hi', documentIds: [randomUUID(), 'invalid'] })).rejects.toThrow('Invalid UUID')
+      const duplicate = randomUUID()
+      await expect(requests.change(context, created.request.id, 1, { kind: 'message-added', message: 'Hi', documentIds: [duplicate, duplicate] })).rejects.toThrow('Invalid document IDs')
+      await expect(requests.change(context, created.request.id, 1, { kind: 'document-added', name: 'Receipt', type: 'Receipt', date: '2026-02-30' })).rejects.toThrow('Invalid document metadata')
+      await expect(requests.change(context, created.request.id, 1, { kind: 'status-changed', status: 'invalid' as FirmRequestStatus })).rejects.toThrow('Invalid request status')
+      await expect(requests.change(context, created.request.id, 1, { kind: 'status-changed', status: 'Completed' })).rejects.toThrow('completion')
+      expect(await requests.get(context, created.request.id)).toEqual(created)
+      expect((await requests.list(context))).toHaveLength(1)
     })
     it('rejects unauthorized clients and guessed or indirect identifiers', async () => {
       const { firms, requests } = await setup()

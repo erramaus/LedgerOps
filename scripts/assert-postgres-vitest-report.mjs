@@ -146,11 +146,17 @@ for (const [suite, titles] of [
   ]],
   ['firm client request contract: postgres', [
     'saves scoped requests, documents, messages and versioned history',
+    'validates business rules and preserves history on rejected changes',
     'rejects unauthorized clients and guessed or indirect identifiers',
     'enforces read-only roles and both membership revocations',
     'requires an owner when the trusted context requests owner-only access',
     'serializes competing writes and rejects stale versions',
     'denies access after revocation and allows it again only after explicit reactivation',
+  ]],
+  ['firm request shared business rules', [
+    'validates UUIDs, text and exact version boundaries',
+    'allows supported status changes but never completion',
+    'validates message document references and document dates',
   ]],
   ['PostgreSQL firm-owned request constraints', [
     'upgrades 005 without importing legacy requests',
