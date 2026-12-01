@@ -5,6 +5,7 @@ import { ADDITIONAL_DEMO_CLIENT_IDS } from '../shared/demoCompanyBooks.js'
 import { DEMO_CLIENT_ID } from '../shared/demoBooks.js'
 import { createApp, type QuickBooksGateway } from './app.js'
 import type { AuthProvider, Identity } from './authProvider.js'
+import { ownerFixture } from '../test-support/ownerFixture.js'
 import type { AppConfig } from './config.js'
 import { MemoryReviewDecisionStore } from './reviewDecisionStore.js'
 import { validateReviewDecisionInput } from './reviewDecisions.js'
@@ -116,7 +117,7 @@ describe('authenticated review decision API', () => {
   })
 
   it('requires a real session without the bypass and records the authenticated subject for QuickBooks', async () => {
-    const identity: Identity = { subject: 'oidc|reviewer', email: 'reviewer@example.com', emailVerified: true, name: 'Reviewer' }
+    const identity: Identity = { issuer: 'https://idp.test', subject: 'oidc|reviewer', email: 'reviewer@example.com', emailVerified: true, name: 'Reviewer' }
     const authProvider: AuthProvider = {
       beginLogin: async () => ({
         url: 'https://identity.example/authorize?state=review-state',
@@ -138,6 +139,7 @@ describe('authenticated review decision API', () => {
       config,
       quickbooks: {} as QuickBooksGateway,
       authProvider,
+      firmStore: ownerFixture(identity.subject),
       sessionStore: new session.MemoryStore(),
       reviewDecisionStore,
     })

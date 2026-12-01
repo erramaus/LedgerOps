@@ -10,6 +10,7 @@ import { createWorkpaperRecord } from '../shared/demoWorkpapers.js'
 import type { DemoPaymentBook } from '../shared/demoPayments.js'
 import { createApp, type QuickBooksGateway } from './app.js'
 import type { AuthProvider } from './authProvider.js'
+import { ownerFixture } from '../test-support/ownerFixture.js'
 import type { AppConfig } from './config.js'
 import { MemoryDemoEntryStore } from './demoEntryStore.js'
 import { MemoryDemoJournalStore } from './demoJournalStore.js'
@@ -106,11 +107,11 @@ function appHarness() {
   const stores = fixture()
   const provider: AuthProvider = {
     beginLogin: async () => ({ url: 'https://idp.test/authorize?state=state-1', transaction: { state: 'state-1', nonce: 'n', codeVerifier: 'v' } }),
-    completeLogin: async () => ({ subject: 'idp|reset', email: 'bookkeeper@example.com', emailVerified: true }),
+    completeLogin: async () => ({ issuer: 'https://idp.test', subject: 'idp|reset', email: 'bookkeeper@example.com', emailVerified: true }),
   }
   const quickbooks = new Proxy({}, { get: (_target, name) => vi.fn(() => { throw new Error(`QuickBooks must not be called: ${String(name)}`) }) }) as unknown as QuickBooksGateway
   const config: AppConfig = { production: false, appOrigin: ORIGIN, corsOrigins: new Set([ORIGIN]), allowedEmails: new Set(['bookkeeper@example.com']), sessionSecret: 'x'.repeat(48), webRoot: '/nonexistent' }
-  const app = createApp({ config, quickbooks, authProvider: provider, sessionStore: new session.MemoryStore(), demoEntryStore: stores.entries, demoJournalStore: stores.journals, demoPaymentStore: stores.payments, demoWorkpaperStore: stores.workpapers, reconciliationStore: stores.reconciliations, monthEndStore: stores.monthEnd, demoResetRepository: new MemoryDemoResetRepository(stores) })
+  const app = createApp({ config, quickbooks, authProvider: provider, firmStore: ownerFixture('idp|reset'), sessionStore: new session.MemoryStore(), demoEntryStore: stores.entries, demoJournalStore: stores.journals, demoPaymentStore: stores.payments, demoWorkpaperStore: stores.workpapers, reconciliationStore: stores.reconciliations, monthEndStore: stores.monthEnd, demoResetRepository: new MemoryDemoResetRepository(stores) })
   return { app, stores }
 }
 
@@ -137,10 +138,10 @@ describe('demo reset API protection', () => {
     const repository = { reset: vi.fn(async () => undefined) }
     const provider: AuthProvider = {
       beginLogin: async () => ({ url: 'https://idp.test/authorize?state=state-1', transaction: { state: 'state-1', nonce: 'n', codeVerifier: 'v' } }),
-      completeLogin: async () => ({ subject: 'idp|reset', email: 'bookkeeper@example.com', emailVerified: true }),
+      completeLogin: async () => ({ issuer: 'https://idp.test', subject: 'idp|reset', email: 'bookkeeper@example.com', emailVerified: true }),
     }
     const config: AppConfig = { production: false, appOrigin: ORIGIN, corsOrigins: new Set([ORIGIN]), allowedEmails: new Set(['bookkeeper@example.com']), sessionSecret: 'x'.repeat(48), webRoot: '/nonexistent' }
-    const app = createApp({ config, quickbooks: {} as QuickBooksGateway, authProvider: provider, sessionStore: new session.MemoryStore(), demoResetRepository: repository })
+    const app = createApp({ config, quickbooks: {} as QuickBooksGateway, authProvider: provider, firmStore: ownerFixture('idp|reset'), sessionStore: new session.MemoryStore(), demoResetRepository: repository })
     const { agent, csrfToken } = await signIn(app)
     for (const clientIds of [[], ['quickbooks-sandbox'], [DEMO_CLIENT_ID, DEMO_CLIENT_ID]]) {
       expect((await agent.post('/api/demo-reset').set('X-CSRF-Token', csrfToken).send({ clientIds })).status).toBe(400)

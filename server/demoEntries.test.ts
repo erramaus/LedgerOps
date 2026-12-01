@@ -7,6 +7,7 @@ import { mergedLedger, type DemoEntryInput } from '../shared/demoEntries.js'
 import { buildDemoMonthEndRecords } from '../shared/demoMonthEnd.js'
 import { createApp, type QuickBooksGateway } from './app.js'
 import type { AuthProvider } from './authProvider.js'
+import { ownerFixture } from '../test-support/ownerFixture.js'
 import type { AppConfig } from './config.js'
 import { MemoryDemoEntryStore } from './demoEntryStore.js'
 import { seedDemoRecords } from './demoSeed.js'
@@ -20,14 +21,14 @@ const charge: DemoEntryInput = { accountId: 'chase-card', type: 'charge', date: 
 async function build() {
   const provider: AuthProvider = {
     beginLogin: async () => ({ url: 'https://idp.test/authorize?state=state-1', transaction: { state: 'state-1', nonce: 'n', codeVerifier: 'v' } }),
-    completeLogin: async () => ({ subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true, name: 'Pat' }),
+    completeLogin: async () => ({ issuer: 'https://idp.test', subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true, name: 'Pat' }),
   }
   // Nothing from QuickBooks is available: any attempt to read or write there would throw, so a pass proves demo entries never touch it.
   const quickbooks = new Proxy({}, { get: (_target, name) => vi.fn(() => { throw new Error(`QuickBooks must not be called: ${String(name)}`) }) }) as unknown as QuickBooksGateway
   const reconciliations = new MemoryReconciliationStore(), monthEnd = new MemoryMonthEndStore(), entries = new MemoryDemoEntryStore()
   await seedDemoRecords(reconciliations, monthEnd)
   const config: AppConfig = { production: false, appOrigin: ORIGIN, corsOrigins: new Set([ORIGIN]), allowedEmails: new Set(['bookkeeper@example.com']), sessionSecret: 'x'.repeat(48), webRoot: '/nonexistent' }
-  const app = createApp({ config, quickbooks, authProvider: provider, sessionStore: new session.MemoryStore(), reconciliationStore: reconciliations, monthEndStore: monthEnd, demoEntryStore: entries, now: () => NOW })
+  const app = createApp({ config, quickbooks, authProvider: provider, firmStore: ownerFixture('idp|1'), sessionStore: new session.MemoryStore(), reconciliationStore: reconciliations, monthEndStore: monthEnd, demoEntryStore: entries, now: () => NOW })
   return { app, reconciliations, monthEnd, entries }
 }
 type Harness = Awaited<ReturnType<typeof build>>

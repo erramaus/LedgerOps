@@ -6,6 +6,7 @@ import { ADDITIONAL_DEMO_CLIENT_IDS } from '../shared/demoCompanyBooks.js'
 import { seededRulesFor } from '../src/services/automationRules.js'
 import { createApp, type QuickBooksGateway } from './app.js'
 import type { AuthProvider } from './authProvider.js'
+import { ownerFixture } from '../test-support/ownerFixture.js'
 import type { AppConfig } from './config.js'
 import { MemoryAutomationRuleStore, type AutomationRuleInput } from './automationRuleStore.js'
 import { validateAutomationRuleInput } from './automationRules.js'
@@ -114,11 +115,11 @@ describe('automation API', () => {
   it('requires a real session for QuickBooks and attributes activity to the authenticated user', async () => {
     const authProvider: AuthProvider = {
       beginLogin: async () => ({ url: 'https://identity.example/authorize?state=state', transaction: { state: 'state', nonce: 'nonce', codeVerifier: 'verifier' } }),
-      completeLogin: async () => ({ subject: 'oidc|user', email: 'user@example.com', emailVerified: true }),
+      completeLogin: async () => ({ issuer: 'https://idp.test', subject: 'oidc|user', email: 'user@example.com', emailVerified: true }),
     }
     const app = createApp({
       config: { ...config, devBypassAuth: false, allowedEmails: new Set(['user@example.com']) },
-      quickbooks: {} as QuickBooksGateway, authProvider, sessionStore: new session.MemoryStore(),
+      quickbooks: {} as QuickBooksGateway, authProvider, firmStore: ownerFixture('oidc|user'), sessionStore: new session.MemoryStore(),
     })
     const agent = request.agent(app)
     await agent.get('/api/auth/login')

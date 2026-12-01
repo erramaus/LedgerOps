@@ -5,13 +5,14 @@ import { createApp, type QuickBooksGateway } from './app.js'
 import type { AuthProvider, Identity } from './authProvider.js'
 import type { AppConfig } from './config.js'
 import { TransactionUpdateError } from './transactionLines.js'
+import { ownerFixture } from '../test-support/ownerFixture.js'
 
 const ORIGIN = 'http://localhost:5173'
 const START = 1_700_000_000_000
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 
-const bookkeeper: Identity = { subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true, name: 'Pat Bookkeeper' }
+const bookkeeper: Identity = { issuer: 'https://idp.test', subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true, name: 'Pat Bookkeeper' }
 
 function fakeProvider(outcome: Identity | Error = bookkeeper) {
   let counter = 0
@@ -69,6 +70,7 @@ function build(options: { production?: boolean; outcome?: Identity | Error; auth
     config,
     quickbooks: gateway,
     authProvider: authEnabled ? provider : undefined,
+    firmStore: ownerFixture(bookkeeper.subject),
     sessionStore: authEnabled ? store : undefined,
     now: () => clock.time,
   })

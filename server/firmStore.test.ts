@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto'
+import connectPgSimple from 'connect-pg-simple'
+import session from 'express-session'
 import pg from 'pg'
+import request from 'supertest'
 import { afterEach, describe, expect, it } from 'vitest'
+import { createApp, type QuickBooksGateway } from './app.js'
 import { MemoryFirmStore, PostgresFirmStore, type FirmRole, type FirmStore, type MembershipStatus } from './firmStore.js'
 import { migrations, runMigrations } from './migrations.js'
 import { createIsolatedSchema, decideFromEnvironment, type IsolatedSchema } from './testDatabase.js'
+import { provisionOwner } from './provisionOwner.js'
+import { resolveOwnerMembership } from './ownerMembership.js'
 
 const database = decideFromEnvironment()
 const active: Array<{ schema: IsolatedSchema; pool: pg.Pool; store: PostgresFirmStore }> = []
@@ -98,6 +104,99 @@ contract('memory', async () => new MemoryFirmStore(), false)
 contract('postgres', postgresStore, !database.ok)
 
 describe.skipIf(!database.ok)('PostgreSQL firm foundation migration', () => {
+  it('rejects invalid owner provisioning without creating records', async () => {
+    const store = await postgresStore()
+    const { pool } = active[active.length - 1]
+    const firm = await store.createFirm('Firm')
+    for (const [firmId, issuer, subject] of [
+      [firm.id, 'not-an-issuer', 'owner'],
+      [firm.id, 'http://remote.example', 'owner'],
+      [firm.id, 'https://issuer.example', ''],
+      ['invalid', 'https://issuer.example', 'owner'],
+    ]) await expect(provisionOwner(pool, firmId, issuer, subject)).rejects.toThrow()
+    expect((await pool.query('SELECT count(*)::int AS count FROM firm_users')).rows[0].count).toBe(0)
+    expect((await pool.query('SELECT count(*)::int AS count FROM firm_memberships')).rows[0].count).toBe(0)
+  })
+
+  it('serializes concurrent duplicate owner provisioning', async () => {
+    const store = await postgresStore()
+    const { pool, schema } = active[active.length - 1]
+    const second = new pg.Pool({ connectionString: schema.url, max: 1 })
+    try {
+      const firm = await store.createFirm('Firm')
+      const outcomes = await Promise.allSettled([
+        provisionOwner(pool, firm.id, 'https://issuer.example', 'owner'),
+        provisionOwner(second, firm.id, 'https://issuer.example', 'owner'),
+      ])
+      expect(outcomes.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+      expect(outcomes.find((result) => result.status === 'rejected')).toMatchObject({ status: 'rejected', reason: { code: '23505' } })
+      expect((await pool.query('SELECT count(*)::int AS count FROM firm_users')).rows[0].count).toBe(1)
+      expect((await pool.query('SELECT count(*)::int AS count FROM firm_memberships')).rows[0].count).toBe(1)
+    } finally { await second.end() }
+  })
+
+  it('preserves owner login across server and PostgreSQL session store recreation', async () => {
+    const first = await postgresStore()
+    const { pool, schema } = active[active.length - 1]
+    const firm = await first.createFirm('Firm')
+    await provisionOwner(pool, firm.id, 'https://issuer.example', 'owner')
+    const owner = await first.findUser('https://issuer.example', 'owner')
+    expect(owner).not.toBeNull()
+    await pool.query('CREATE TABLE user_sessions (sid varchar PRIMARY KEY, sess json NOT NULL, expire timestamptz NOT NULL)')
+    const PgStore = connectPgSimple(session)
+    const sessions1 = new PgStore({ pool, tableName: 'user_sessions', pruneSessionInterval: false })
+    const sessions2 = new PgStore({ pool, tableName: 'user_sessions', pruneSessionInterval: false })
+    const second = new PostgresFirmStore(schema.url)
+    const config = { production: false, appOrigin: 'http://localhost:5173', corsOrigins: new Set<string>(), allowedEmails: new Set(['owner@example.com']), sessionSecret: 'x'.repeat(48), webRoot: '/nonexistent' }
+    const authProvider = {
+      beginLogin: async () => ({ url: 'https://issuer.example/authorize', transaction: { state: 'state', nonce: 'nonce', codeVerifier: 'verifier' } }),
+      completeLogin: async () => ({ issuer: 'https://issuer.example', subject: 'owner', email: 'owner@example.com', emailVerified: true }),
+    }
+    const quickbooks = { getCompanyInfo: async () => ({ CompanyName: 'Test' }) } as unknown as QuickBooksGateway
+    try {
+      const app1 = createApp({ config, authProvider, firmStore: first, sessionStore: sessions1, quickbooks })
+      const agent = request.agent(app1)
+      await agent.get('/api/auth/login')
+      const callback = await agent.get('/api/auth/callback').query({ state: 'state', code: 'code' })
+      expect(callback.headers.location).toBe(`${config.appOrigin}/`)
+      const cookie = (callback.headers['set-cookie'] as unknown as string[])[0].split(';')[0]
+      const app2 = createApp({ config, authProvider, firmStore: second, sessionStore: sessions2, quickbooks })
+      expect((await request(app2).get('/api/auth/session').set('Cookie', cookie)).body.authenticated).toBe(true)
+      expect((await request(app2).get('/api/quickbooks/company').set('Cookie', cookie)).status).toBe(200)
+      await second.setFirmMemberStatus(firm.id, owner!.id, 'revoked')
+      expect((await request(app2).get('/api/quickbooks/company').set('Cookie', cookie)).status).toBe(401)
+      const fresh = request.agent(app2)
+      await fresh.get('/api/auth/login')
+      expect((await fresh.get('/api/auth/callback').query({ state: 'state', code: 'code' })).headers.location).toContain('not_authorized')
+    } finally {
+      sessions1.close()
+      sessions2.close()
+      await second.close()
+    }
+  })
+
+  it('provisions an existing firm owner atomically without reactivating memberships', async () => {
+    const store = await postgresStore()
+    const { pool } = active[active.length - 1]
+    const firm = await store.createFirm('Firm')
+    const existing = await store.createUser('https://issuer.example', 'owner')
+    await expect(provisionOwner(pool, randomUUID(), 'https://issuer.example', 'missing-firm')).rejects.toThrow('Firm not found')
+    expect(await store.findUser('https://issuer.example', 'missing-firm')).toBeNull()
+    await provisionOwner(pool, firm.id, 'https://issuer.example', 'owner')
+    const owner = await resolveOwnerMembership(store, { issuer: 'https://issuer.example', subject: 'owner' })
+    expect(owner).toMatchObject({ firmId: firm.id, userId: existing.id, role: 'owner', status: 'active' })
+    await provisionOwner(pool, firm.id, 'https://issuer.example', 'new-owner')
+    expect(await resolveOwnerMembership(store, { issuer: 'https://issuer.example', subject: 'new-owner' })).toMatchObject({ firmId: firm.id, role: 'owner' })
+    await store.setFirmMemberStatus(firm.id, owner!.userId, 'revoked')
+    await expect(provisionOwner(pool, firm.id, 'https://issuer.example', 'owner')).rejects.toMatchObject({ code: '23505' })
+    expect(await resolveOwnerMembership(store, { issuer: 'https://issuer.example', subject: 'owner' })).toBeNull()
+    await pool.query(`CREATE FUNCTION reject_owner_provision() RETURNS trigger LANGUAGE plpgsql
+      AS $$ BEGIN RAISE EXCEPTION 'test rejection'; END; $$`)
+    await pool.query(`CREATE TRIGGER reject_owner_provision BEFORE INSERT ON firm_memberships
+      FOR EACH ROW EXECUTE FUNCTION reject_owner_provision()`)
+    await expect(provisionOwner(pool, firm.id, 'https://issuer.example', 'rollback')).rejects.toThrow('test rejection')
+    expect(await store.findUser('https://issuer.example', 'rollback')).toBeNull()
+  })
   it('upgrades 004 without importing or altering existing demo and request data', async () => {
     if (!database.ok) throw new Error('A safe test database is required.')
     const schema = await createIsolatedSchema(database.url)

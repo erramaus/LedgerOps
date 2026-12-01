@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { createApp, type QuickBooksGateway } from './app.js'
 import type { AppConfig } from './config.js'
 import type { AuthProvider } from './authProvider.js'
+import { ownerFixture } from '../test-support/ownerFixture.js'
 import { MemoryClientRequestStore, type RequestInput } from './clientRequestStore.js'
 import { validateClientRequest } from './clientRequests.js'
 
@@ -127,11 +128,11 @@ describe('client request API', () => {
   it('permits a real authenticated session to record a QuickBooks response without creating a public endpoint', async () => {
     const authProvider: AuthProvider = {
       beginLogin: async () => ({ url: 'https://identity.example/authorize?state=state', transaction: { state: 'state', nonce: 'nonce', codeVerifier: 'verifier' } }),
-      completeLogin: async () => ({ subject: 'oidc|user', email: 'user@example.com', emailVerified: true }),
+      completeLogin: async () => ({ issuer: 'https://idp.test', subject: 'oidc|user', email: 'user@example.com', emailVerified: true }),
     }
     const agent = request.agent(createApp({
       config: { ...config, devBypassAuth: false, allowedEmails: new Set(['user@example.com']) }, quickbooks: {} as QuickBooksGateway,
-      authProvider, sessionStore: new session.MemoryStore(), clientRequestStore: new MemoryClientRequestStore(),
+      authProvider, firmStore: ownerFixture('oidc|user'), sessionStore: new session.MemoryStore(), clientRequestStore: new MemoryClientRequestStore(),
     }))
     await agent.get('/api/auth/login')
     await agent.get('/api/auth/callback').query({ state: 'state', code: 'code' })

@@ -1,6 +1,6 @@
 export type LoginTransaction = { state: string; nonce: string; codeVerifier: string }
 
-export type Identity = { subject: string; email: string; emailVerified: boolean; name?: string }
+export type Identity = { issuer: string; subject: string; email: string; emailVerified: boolean; name?: string }
 
 /** Identity-provider boundary; the production implementation is OIDC, tests inject a fake. */
 export interface AuthProvider {

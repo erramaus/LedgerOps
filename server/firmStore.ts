@@ -14,6 +14,7 @@ export interface FirmStore {
   createFirm(name: string): Promise<Firm>
   createUser(issuer: string, subject: string): Promise<FirmUser>
   findUser(issuer: string, subject: string): Promise<FirmUser | null>
+  activeFirmMemberships(issuer: string, subject: string): Promise<FirmMembership[]>
   createClient(firmId: string, name: string): Promise<FirmClient>
   getClient(firmId: string, clientId: string): Promise<FirmClient | null>
   addFirmMember(firmId: string, userId: string, role: FirmRole): Promise<FirmMembership>
@@ -28,7 +29,7 @@ function name(value: string) {
   if (typeof value !== 'string' || value.length > 200 || !value.trim()) throw new Error('A valid name is required.')
   return value.trim()
 }
-function identity(value: string, limit: number) {
+export function validateOidcIdentity(value: string, limit: number) {
   if (typeof value !== 'string' || !value || value.length > limit || value !== value.trim()) throw new Error('A valid OIDC identity is required.')
   return value
 }
@@ -54,16 +55,23 @@ export class MemoryFirmStore implements FirmStore {
     return { ...firm }
   }
   async createUser(issuer: string, subject: string) {
-    identity(issuer, 2048); identity(subject, 255)
+    validateOidcIdentity(issuer, 2048); validateOidcIdentity(subject, 255)
     if ([...this.users.values()].some((user) => user.issuer === issuer && user.subject === subject)) throw new Error('OIDC identity already exists.')
     const user = { id: randomUUID(), issuer, subject }
     this.users.set(user.id, user)
     return { ...user }
   }
   async findUser(issuer: string, subject: string) {
-    identity(issuer, 2048); identity(subject, 255)
+    validateOidcIdentity(issuer, 2048); validateOidcIdentity(subject, 255)
     const user = [...this.users.values()].find((item) => item.issuer === issuer && item.subject === subject)
     return user ? { ...user } : null
+  }
+  async activeFirmMemberships(issuer: string, subject: string) {
+    const user = await this.findUser(issuer, subject)
+    if (!user) return []
+    return [...this.firmMembers.values()]
+      .filter((member) => member.userId === user.id && member.status === 'active')
+      .map((member) => ({ ...member }))
   }
   async createClient(firmId: string, value: string) {
     const client = { id: randomUUID(), firmId, name: name(value) }
@@ -125,16 +133,26 @@ export class PostgresFirmStore implements FirmStore {
     return firm
   }
   async createUser(issuer: string, subject: string) {
-    identity(issuer, 2048); identity(subject, 255)
+    validateOidcIdentity(issuer, 2048); validateOidcIdentity(subject, 255)
     const user = { id: randomUUID(), issuer, subject }
     await this.pool.query('INSERT INTO firm_users (id, oidc_issuer, oidc_subject) VALUES ($1, $2, $3)', [user.id, issuer, subject])
     return user
   }
   async findUser(issuer: string, subject: string) {
-    identity(issuer, 2048); identity(subject, 255)
+    validateOidcIdentity(issuer, 2048); validateOidcIdentity(subject, 255)
     const result = await this.pool.query<{ id: string; oidc_issuer: string; oidc_subject: string }>('SELECT id, oidc_issuer, oidc_subject FROM firm_users WHERE oidc_issuer=$1 AND oidc_subject=$2', [issuer, subject])
     const row = result.rows[0]
     return row ? { id: row.id, issuer: row.oidc_issuer, subject: row.oidc_subject } : null
+  }
+  async activeFirmMemberships(issuer: string, subject: string) {
+    validateOidcIdentity(issuer, 2048); validateOidcIdentity(subject, 255)
+    const result = await this.pool.query<{ firm_id: string; user_id: string; role: FirmRole }>(
+      `SELECT fm.firm_id, fm.user_id, fm.role FROM firm_users u
+       JOIN firm_memberships fm ON fm.user_id=u.id
+       WHERE u.oidc_issuer=$1 AND u.oidc_subject=$2 AND fm.status='active'
+       LIMIT 2`, [issuer, subject],
+    )
+    return result.rows.map((row) => ({ firmId: row.firm_id, userId: row.user_id, role: row.role, status: 'active' as const }))
   }
   async createClient(firmId: string, value: string) {
     const client = { id: randomUUID(), firmId, name: name(value) }

@@ -3,6 +3,7 @@ import request from 'supertest'
 import session from 'express-session'
 import { createApp, type QuickBooksGateway } from './app.js'
 import type { AuthProvider } from './authProvider.js'
+import { ownerFixture } from '../test-support/ownerFixture.js'
 import type { AppConfig } from './config.js'
 import * as quickbooks from './quickbooks.js'
 import { exchangeCode, getListCompleteness, getReportData } from './quickbooks.js'
@@ -143,10 +144,10 @@ describe('HTTP routes', () => {
   const build = (gateway: Partial<QuickBooksGateway>) => {
     const provider: AuthProvider = {
       beginLogin: async () => ({ url: 'https://idp.test/authorize?state=state-1', transaction: { state: 'state-1', nonce: 'n', codeVerifier: 'v' } }),
-      completeLogin: async () => ({ subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true, name: 'Pat' }),
+      completeLogin: async () => ({ issuer: 'https://idp.test', subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true, name: 'Pat' }),
     }
     const config: AppConfig = { production: false, appOrigin: 'http://localhost:5173', corsOrigins: new Set(['http://localhost:5173']), allowedEmails: new Set(['bookkeeper@example.com']), sessionSecret: 'x'.repeat(48), webRoot: '/nonexistent' }
-    return createApp({ config, quickbooks: gateway as QuickBooksGateway, authProvider: provider, sessionStore: new session.MemoryStore() })
+    return createApp({ config, quickbooks: gateway as QuickBooksGateway, authProvider: provider, firmStore: ownerFixture('idp|1'), sessionStore: new session.MemoryStore() })
   }
   const signIn = async (app: ReturnType<typeof build>) => {
     const agent = request.agent(app)

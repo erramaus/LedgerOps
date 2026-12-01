@@ -19,6 +19,7 @@ import { MemoryAutomationRuleStore, PostgresAutomationRuleStore } from './automa
 import { MemoryClientRequestStore, PostgresClientRequestStore } from './clientRequestStore.js'
 import { seedDemoRecords } from './demoSeed.js'
 import { assertMigrationsCurrent, runMigrations } from './migrations.js'
+import { MemoryFirmStore, PostgresFirmStore } from './firmStore.js'
 
 const port = Number(process.env.PORT || 3001)
 const loaded = loadConfig(process.env)
@@ -79,7 +80,8 @@ await automationRuleStore.seedDemo()
 if (!automationRuleStore.durable) console.warn('DATABASE_URL is not set: automation rules and activity are temporary server-memory records and will be lost on restart.')
 const clientRequestStore = loaded.databaseUrl ? new PostgresClientRequestStore(loaded.databaseUrl) : new MemoryClientRequestStore()
 if (!clientRequestStore.durable) console.warn('DATABASE_URL is not set: client requests are temporary server-memory records and will be lost on restart.')
-const app = createApp({ config: loaded.app, quickbooks, authProvider, sessionStore, reconciliationStore, monthEndStore, demoEntryStore, demoJournalStore, demoPaymentStore, demoWorkpaperStore, demoResetRepository, reviewDecisionStore, automationRuleStore, clientRequestStore })
+const firmStore = loaded.databaseUrl ? new PostgresFirmStore(loaded.databaseUrl) : new MemoryFirmStore()
+const app = createApp({ config: loaded.app, quickbooks, authProvider, sessionStore, firmStore, reconciliationStore, monthEndStore, demoEntryStore, demoJournalStore, demoPaymentStore, demoWorkpaperStore, demoResetRepository, reviewDecisionStore, automationRuleStore, clientRequestStore })
 
 if (loaded.devBypassRefusal) console.error(`LEDGEROPS_DEV_BYPASS_AUTH was REFUSED and sign-in stays required: ${loaded.devBypassRefusal}.`)
 if (loaded.app.devBypassAuth) console.warn('*** LOCAL DEVELOPMENT AUTH BYPASS IS ACTIVE: demo routes need no sign-in; QuickBooks routes still require real sign-in. Listening on 127.0.0.1 only. ***')

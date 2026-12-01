@@ -7,6 +7,7 @@ import { makePaymentBook, reversePayment } from '../shared/demoPayments.js'
 import { createApp, type QuickBooksGateway } from './app.js'
 import type { AppConfig } from './config.js'
 import type { AuthProvider } from './authProvider.js'
+import { ownerFixture } from '../test-support/ownerFixture.js'
 import { MemoryDemoEntryStore } from './demoEntryStore.js'
 import { MemoryDemoPaymentStore } from './demoPaymentStore.js'
 
@@ -18,14 +19,14 @@ const input: DemoEntryInput = { accountId: 'chase-card', type: 'charge', date: '
 const config: AppConfig = { production: false, appOrigin: 'http://localhost:5173', corsOrigins: new Set(['http://localhost:5173']), allowedEmails: new Set(['bookkeeper@example.com']), sessionSecret: 'x'.repeat(48), webRoot: '/nonexistent', devBypassAuth: true }
 const provider: AuthProvider = {
   beginLogin: async () => ({ url: 'https://idp.test/authorize?state=state-1', transaction: { state: 'state-1', nonce: 'n', codeVerifier: 'v' } }),
-  completeLogin: async () => ({ subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true }),
+  completeLogin: async () => ({ issuer: 'https://idp.test', subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true }),
 }
 
 function setup(bypass = true) {
   const entries = new MemoryDemoEntryStore()
   const payments = new MemoryDemoPaymentStore()
   const app = createApp({ config: { ...config, devBypassAuth: bypass }, quickbooks: {} as QuickBooksGateway,
-    authProvider: provider, sessionStore: new session.MemoryStore(), demoEntryStore: entries, demoPaymentStore: payments })
+    authProvider: provider, firmStore: ownerFixture('idp|1'), sessionStore: new session.MemoryStore(), demoEntryStore: entries, demoPaymentStore: payments })
   return { app, entries, payments }
 }
 

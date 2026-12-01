@@ -29,6 +29,9 @@ The session table (`user_sessions`) is created automatically on first start.
 
 - Fail closed: if any required variable is missing, the server logs which one and returns `401` for every QuickBooks route.
 - Only emails in `AUTH_ALLOWED_EMAILS` with a verified email at the provider can sign in.
+- A separately provisioned active owner membership for the exact validated OIDC issuer and subject is also required. Exactly one active firm membership is allowed for this initial owner-only login; unknown, revoked, non-owner or ambiguous memberships are denied.
+- Membership is rechecked on each protected request. Existing sessions without a firm binding require a new sign-in. Starting a new login ends the previous session, including if the new login fails.
+- A revoked membership blocks requests while revoked; reactivation may allow a previously issued, unexpired session again unless it was destroyed. Membership checks are not yet transactional with bookkeeping operations, so an already in-flight operation may finish after revocation.
 - Sessions expire after 8 hours idle and 12 hours absolute.
 - State-changing requests need the `X-CSRF-Token` header from `GET /api/auth/session` and a same-origin `Origin`.
 - QuickBooks OAuth state is stored in the signed-in session, expires after 10 minutes and works once.
@@ -36,7 +39,27 @@ The session table (`user_sessions`) is created automatically on first start.
 
 ## Local development
 
-Create a provider application with callback `http://localhost:5173/api/auth/callback`, set the variables above in `.env` with `FRONTEND_URL=http://localhost:5173`, and run `npm run dev:all`. Without `DATABASE_URL`, development uses an in-memory session store.
+Create a provider application with callback `http://localhost:5173/api/auth/callback`, set the variables above in `.env` with `FRONTEND_URL=http://localhost:5173`, provision the owner as described below, and run `npm run dev:all`. Without `DATABASE_URL`, development uses in-memory session and firm stores; no owner is provisioned there, so real OIDC sign-in is unavailable after restart. The local demo bypass below remains available.
+
+## Explicit owner provisioning
+
+**Release blocker:** deploying the owner-membership requirement before the exact owner has been provisioned and verified will lock out existing sign-ins. Existing sessions also require a new sign-in. Do not deploy until the firm, issuer, subject, active owner membership and verified allowlisted email have been checked through an approved production rollout and recovery plan. The application cannot independently guarantee that this preparation has occurred.
+
+This is an administrative database operation, not a web endpoint or an automatic first-login grant. First, an authorized administrator must create a firm in the migrated database and obtain its UUID through a trusted administrative process. Obtain the exact OIDC subject from the identity provider's administrative console, independently verify the person's identity and verified email, and put that email in `AUTH_ALLOWED_EMAILS`. Use the exact issuer string in the provider's validated ID tokens for `OIDC_ISSUER_URL`; issuer and subject comparisons are exact. Do not use an email address as a substitute for the subject.
+
+On a trusted administrator machine, with the intended `DATABASE_URL` and `OIDC_ISSUER_URL` already configured, build the server and run in a VS Code PowerShell terminal:
+
+```powershell
+npm run build:server
+$env:LEDGEROPS_OWNER_FIRM_ID = '<existing-firm-uuid>'
+$env:LEDGEROPS_OWNER_SUBJECT = '<exact-oidc-subject>'
+npm run owner:provision -- --approve-owner-provision
+Remove-Item Env:LEDGEROPS_OWNER_FIRM_ID, Env:LEDGEROPS_OWNER_SUBJECT
+```
+
+Confirm the database target and authorization before running: this command **writes** to the configured database. It checks migration readiness but does not apply migrations. It creates the OIDC user if absent and inserts an active owner membership in one transaction. Duplicate or revoked existing memberships are not reactivated or modified; review them through a separately authorized administrative process. Do not place identifiers or database credentials in source control or expose them in shared terminals. This foundation has no user-facing firm administration or automatic firm creation.
+
+Owner membership is not client authorization: existing accounting routes and records are not yet firm/client scoped. Do not use real client financial data until those controls, per-client QuickBooks connections, and production operational safeguards are implemented and verified.
 
 ## Known limits (later phases)
 

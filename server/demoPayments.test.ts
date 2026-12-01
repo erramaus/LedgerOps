@@ -5,6 +5,7 @@ import { DEMO_CLIENT_ID } from '../shared/demoBooks.js'
 import { buildDemoReconciliations } from '../shared/demoMonthEnd.js'
 import { createApp, type QuickBooksGateway } from './app.js'
 import type { AuthProvider } from './authProvider.js'
+import { ownerFixture } from '../test-support/ownerFixture.js'
 import type { AppConfig } from './config.js'
 import { MemoryDemoPaymentStore } from './demoPaymentStore.js'
 import { MemoryMonthEndStore } from './monthEndStore.js'
@@ -18,14 +19,14 @@ const bill = { clientId: DEMO_CLIENT_ID, kind: 'bill', documentId: 'bill-2001', 
 function build() {
   const provider: AuthProvider = {
     beginLogin: async () => ({ url: 'https://idp.test/authorize?state=state-1', transaction: { state: 'state-1', nonce: 'n', codeVerifier: 'v' } }),
-    completeLogin: async () => ({ subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true, name: 'Pat' }),
+    completeLogin: async () => ({ issuer: 'https://idp.test', subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true, name: 'Pat' }),
   }
   const quickbooks = new Proxy({}, { get: (_target, name) => vi.fn(() => { throw new Error(`QuickBooks must not be called: ${String(name)}`) }) }) as unknown as QuickBooksGateway
   const paymentStore = new MemoryDemoPaymentStore()
   const reconciliations = new MemoryReconciliationStore()
   for (const record of buildDemoReconciliations()) void reconciliations.put(record, 0)
   const config: AppConfig = { production: false, appOrigin: ORIGIN, corsOrigins: new Set([ORIGIN]), allowedEmails: new Set(['bookkeeper@example.com']), sessionSecret: 'x'.repeat(48), webRoot: '/nonexistent' }
-  const create = () => createApp({ config, quickbooks, authProvider: provider, sessionStore: new session.MemoryStore(), reconciliationStore: reconciliations, monthEndStore: new MemoryMonthEndStore(), demoPaymentStore: paymentStore, now: () => NOW })
+  const create = () => createApp({ config, quickbooks, authProvider: provider, firmStore: ownerFixture('idp|1'), sessionStore: new session.MemoryStore(), reconciliationStore: reconciliations, monthEndStore: new MemoryMonthEndStore(), demoPaymentStore: paymentStore, now: () => NOW })
   return { app: create(), paymentStore }
 }
 type Harness = ReturnType<typeof build>

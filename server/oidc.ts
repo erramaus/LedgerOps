@@ -42,10 +42,11 @@ export function createOidcProvider(settings: OidcSettings): AuthProvider {
         idTokenExpected: true,
       })
       const claims = tokens.claims()
-      if (!claims || typeof claims.sub !== 'string' || typeof claims.email !== 'string') {
-        throw new Error('The identity provider did not return a subject and email.')
+      if (!claims || typeof claims.iss !== 'string' || typeof claims.sub !== 'string' || typeof claims.email !== 'string') {
+        throw new Error('The identity provider did not return an issuer, subject and email.')
       }
       return {
+        issuer: claims.iss,
         subject: claims.sub,
         email: claims.email,
         emailVerified: claims.email_verified === true,

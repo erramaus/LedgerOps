@@ -36,6 +36,8 @@ import { createClientRequestRouter } from './clientRequests.js'
 import { createDemoTransactionRegistryRouter } from './transactionRegistry.js'
 import type { QuickBooksReportKey } from './quickbooks.js'
 import { isValidIsoDate } from '../shared/period.js'
+import type { FirmStore } from './firmStore.js'
+import { resolveOwnerMembership } from './ownerMembership.js'
 
 const REPORT_KEYS: QuickBooksReportKey[] = ['profit-loss', 'balance-sheet', 'cash-flow', 'trial-balance', 'general-ledger', 'ar-aging', 'ap-aging']
 
@@ -44,6 +46,7 @@ export type QuickBooksGateway = typeof quickbooksModule
 declare module 'express-session' {
   interface SessionData {
     user?: { sub: string; email: string; name?: string }
+    ownerIdentity?: { issuer: string; firmId: string; userId: string }
     authenticatedAt?: number
     csrfToken?: string
     loginTransaction?: LoginTransaction & { createdAt: number }
@@ -54,9 +57,10 @@ declare module 'express-session' {
 export type AppDependencies = {
   config: AppConfig
   quickbooks: QuickBooksGateway
-  /** Authentication is enabled only when both are supplied; otherwise every protected route fails closed. */
+  /** Authentication requires the provider, session store, and firm store. */
   authProvider?: AuthProvider
   sessionStore?: session.Store
+  firmStore?: Pick<FirmStore, 'activeFirmMemberships'>
   reconciliationStore?: ReconciliationStore
   monthEndStore?: MonthEndStore
   demoEntryStore?: DemoEntryStore
@@ -88,9 +92,9 @@ const destroySession = (request: Request) =>
   new Promise<void>((resolve, reject) => request.session.destroy((error) => (error ? reject(error) : resolve())))
 
 export function createApp(dependencies: AppDependencies) {
-  const { config, quickbooks, authProvider, sessionStore } = dependencies
+  const { config, quickbooks, authProvider, sessionStore, firmStore } = dependencies
   const now = dependencies.now ?? Date.now
-  const authReady = Boolean(authProvider && sessionStore && config.sessionSecret)
+  const authReady = Boolean(authProvider && sessionStore && firmStore && config.sessionSecret)
   const cookieName = config.production ? '__Host-ledgerops.sid' : 'ledgerops.sid'
   const cookieOptions = { httpOnly: true, secure: config.production, sameSite: 'lax' as const, path: '/' }
   const devBypass =
@@ -125,7 +129,15 @@ export function createApp(dependencies: AppDependencies) {
 
   const hasRealSession = (request: Request) => {
     const current = request.session
-    return Boolean(current?.user && current.authenticatedAt && now() - current.authenticatedAt < SESSION_ABSOLUTE_MS)
+    return Boolean(current?.user && current.ownerIdentity && current.authenticatedAt && now() - current.authenticatedAt < SESSION_ABSOLUTE_MS)
+  }
+
+  const activeSessionOwner = async (request: Request) => {
+    if (!hasRealSession(request) || !firmStore) return false
+    const user = request.session.user!
+    const binding = request.session.ownerIdentity!
+    const owner = await resolveOwnerMembership(firmStore, { issuer: binding.issuer, subject: user.sub })
+    return Boolean(owner && owner.firmId === binding.firmId && owner.userId === binding.userId)
   }
 
   /** Re-verified on every request: the bypass only serves connections that originate on this machine, addressed to it. */
@@ -137,10 +149,14 @@ export function createApp(dependencies: AppDependencies) {
   }
   const bypassActive = (request: Request) => devBypass && Boolean(request.session) && isLocalRequest(request) && !hasRealSession(request)
 
-  const requireAuth: RequestHandler = (request, response, next) => {
+  const requireAuth: RequestHandler = async (request, response, next) => {
     const current = request.session
-    const valid = hasRealSession(request)
-    if (valid) return next()
+    try {
+      if (await activeSessionOwner(request)) return next()
+    } catch {
+      console.error('[auth] unable to verify owner membership; database details suppressed.')
+      return response.status(503).json({ error: 'Unable to verify membership.' })
+    }
     const finish = () => response.status(401).json({ error: 'Authentication required.' })
     if (current?.user) destroySession(request).then(finish, finish)
     else finish()
@@ -174,7 +190,7 @@ export function createApp(dependencies: AppDependencies) {
     response.json({ status: 'ok', service: 'LedgerOps API' })
   })
 
-  app.get('/api/auth/session', (request, response) => {
+  app.get('/api/auth/session', async (request, response) => {
     if (bypassActive(request)) {
       request.session.csrfToken ??= crypto.randomBytes(32).toString('hex')
       return response.json({
@@ -187,14 +203,19 @@ export function createApp(dependencies: AppDependencies) {
     }
     if (!authReady) return response.json({ configured: false, authenticated: false })
     const current = request.session
-    const valid = hasRealSession(request)
-    if (!valid) return response.json({ configured: true, authenticated: false })
+    try {
+      if (!await activeSessionOwner(request)) return response.json({ configured: true, authenticated: false })
+    } catch {
+      console.error('[auth] unable to verify owner membership; database details suppressed.')
+      return response.status(503).json({ error: 'Unable to verify membership.' })
+    }
     response.json({ configured: true, authenticated: true, user: current.user, csrfToken: current.csrfToken })
   })
 
   app.get('/api/auth/login', async (request, response) => {
     if (!authReady) return response.status(503).json({ error: 'Sign-in is not configured.' })
     try {
+      await regenerateSession(request)
       const { url, transaction } = await authProvider!.beginLogin()
       request.session.loginTransaction = { ...transaction, createdAt: now() }
       await saveSession(request)
@@ -233,15 +254,21 @@ export function createApp(dependencies: AppDependencies) {
         console.warn('[auth] sign-in denied for an account that is not authorized.')
         return redirectWithError(response, 'auth_error', 'not_authorized')
       }
+      const owner = await resolveOwnerMembership(firmStore!, { issuer: identity.issuer, subject: identity.subject })
+      if (!owner) {
+        console.warn('[auth] sign-in denied: no unambiguous active owner membership.')
+        return redirectWithError(response, 'auth_error', 'not_authorized')
+      }
       // A fresh session id on privilege change prevents session fixation.
       await regenerateSession(request)
       request.session.user = { sub: identity.subject, email, name: identity.name }
+      request.session.ownerIdentity = { issuer: identity.issuer, firmId: owner.firmId, userId: owner.userId }
       request.session.authenticatedAt = now()
       request.session.csrfToken = crypto.randomBytes(32).toString('hex')
       await saveSession(request)
       response.redirect(`${config.appOrigin}/`)
-    } catch (error) {
-      console.error('[auth] sign-in failed:', error instanceof Error ? error.message : error)
+    } catch {
+      console.error('[auth] sign-in failed; identity and database details suppressed.')
       redirectWithError(response, 'auth_error', 'sign_in_failed')
     }
   })

@@ -134,6 +134,10 @@ for (const [suite, titles] of [
     'enforces same-firm references and revocation for every role',
   ]],
   ['PostgreSQL firm foundation migration', [
+    'rejects invalid owner provisioning without creating records',
+    'serializes concurrent duplicate owner provisioning',
+    'preserves owner login across server and PostgreSQL session store recreation',
+    'provisions an existing firm owner atomically without reactivating memberships',
     'upgrades 004 without importing or altering existing demo and request data',
     'rolls back migration 005 when a later table conflicts',
     'allows only one concurrent duplicate membership assignment',

@@ -2,6 +2,7 @@ import session from 'express-session'
 import request from 'supertest'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, type QuickBooksGateway } from './app.js'
+import { ownerFixture } from '../test-support/ownerFixture.js'
 import { loadConfig, type AppConfig } from './config.js'
 
 const ORIGIN = 'http://localhost:5173'
@@ -19,7 +20,7 @@ function build(overrides: Partial<AppConfig> = {}, withAuth = false) {
     ...overrides,
   }
   const provider = { beginLogin: vi.fn(), completeLogin: vi.fn() }
-  const app = createApp({ config, quickbooks, authProvider: withAuth ? provider : undefined, sessionStore: withAuth ? new session.MemoryStore() : undefined })
+  const app = createApp({ config, quickbooks, authProvider: withAuth ? provider : undefined, firmStore: ownerFixture('idp|1'), sessionStore: withAuth ? new session.MemoryStore() : undefined })
   return { app, getCompanyInfo }
 }
 

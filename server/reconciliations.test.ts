@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Completeness, ReconTxn, ReconciliationRecord } from '../shared/reconciliation.js'
 import { createApp, type QuickBooksGateway } from './app.js'
 import type { AuthProvider } from './authProvider.js'
+import { ownerFixture } from '../test-support/ownerFixture.js'
 import type { AppConfig } from './config.js'
 import { MemoryReconciliationStore } from './reconciliationStore.js'
 
@@ -15,7 +16,7 @@ const txn = (id: string, date: string, payee: string, dollars: number, direction
 function build() {
   const provider: AuthProvider = {
     beginLogin: async () => ({ url: 'https://idp.test/authorize?state=state-1', transaction: { state: 'state-1', nonce: 'n', codeVerifier: 'v' } }),
-    completeLogin: async () => ({ subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true, name: 'Pat' }),
+    completeLogin: async () => ({ issuer: 'https://idp.test', subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true, name: 'Pat' }),
   }
   const register = { transactions: [] as ReconTxn[], completeness: { complete: true, reasons: [] } as Completeness, fail: false }
   const getReconciliationData = vi.fn(async (accountId: string, through: string) => {
@@ -25,7 +26,7 @@ function build() {
   const quickbooks = { getReconciliationData } as unknown as QuickBooksGateway
   const store = new MemoryReconciliationStore()
   const config: AppConfig = { production: false, appOrigin: ORIGIN, corsOrigins: new Set([ORIGIN]), allowedEmails: new Set(['bookkeeper@example.com']), sessionSecret: 'x'.repeat(48), webRoot: '/nonexistent' }
-  const app = createApp({ config, quickbooks, authProvider: provider, sessionStore: new session.MemoryStore(), reconciliationStore: store, now: () => NOW })
+  const app = createApp({ config, quickbooks, authProvider: provider, firmStore: ownerFixture('idp|1'), sessionStore: new session.MemoryStore(), reconciliationStore: store, now: () => NOW })
   return { app, store, register, getReconciliationData }
 }
 type Harness = ReturnType<typeof build>

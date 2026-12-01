@@ -5,6 +5,7 @@ import { DEMO_CLIENT_ID } from '../shared/demoBooks.js'
 import { monthEndId } from '../shared/monthEnd.js'
 import { createApp, type QuickBooksGateway } from './app.js'
 import type { AuthProvider } from './authProvider.js'
+import { ownerFixture } from '../test-support/ownerFixture.js'
 import type { AppConfig } from './config.js'
 import { MemoryDemoJournalStore } from './demoJournalStore.js'
 import { seedDemoRecords } from './demoSeed.js'
@@ -28,7 +29,7 @@ const draft = {
 async function build() {
   const provider: AuthProvider = {
     beginLogin: async () => ({ url: 'https://idp.test/authorize?state=state-1', transaction: { state: 'state-1', nonce: 'n', codeVerifier: 'v' } }),
-    completeLogin: async () => ({ subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true, name: 'Pat' }),
+    completeLogin: async () => ({ issuer: 'https://idp.test', subject: 'idp|1', email: 'bookkeeper@example.com', emailVerified: true, name: 'Pat' }),
   }
   const quickbooks = new Proxy({}, { get: (_target, name) => vi.fn(() => { throw new Error(`QuickBooks must not be called: ${String(name)}`) }) }) as unknown as QuickBooksGateway
   const reconciliations = new MemoryReconciliationStore()
@@ -36,7 +37,7 @@ async function build() {
   const journals = new MemoryDemoJournalStore()
   await seedDemoRecords(reconciliations, monthEnd)
   const config: AppConfig = { production: false, appOrigin: ORIGIN, corsOrigins: new Set([ORIGIN]), allowedEmails: new Set(['bookkeeper@example.com']), sessionSecret: 'x'.repeat(48), webRoot: '/nonexistent' }
-  const app = createApp({ config, quickbooks, authProvider: provider, sessionStore: new session.MemoryStore(), reconciliationStore: reconciliations, monthEndStore: monthEnd, demoJournalStore: journals, now: () => NOW })
+  const app = createApp({ config, quickbooks, authProvider: provider, firmStore: ownerFixture('idp|1'), sessionStore: new session.MemoryStore(), reconciliationStore: reconciliations, monthEndStore: monthEnd, demoJournalStore: journals, now: () => NOW })
   return { app, monthEnd, journals }
 }
 
