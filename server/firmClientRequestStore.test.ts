@@ -155,11 +155,11 @@ describe.skipIf(!database.ok)('PostgreSQL firm-owned request constraints', () =>
     await pool.query("INSERT INTO client_requests (id,source,client_id,status,version,data) VALUES ($1,'demo','abc-plumbing','Draft',1,'{}')", [randomUUID()])
     const before = (await pool.query('SELECT * FROM client_requests')).rows
     const history = (await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations ORDER BY version')).rows
-    expect(await runMigrations(pool)).toEqual([6])
+    expect(await runMigrations(pool, migrations.slice(0, 6))).toEqual([6])
     expect((await pool.query('SELECT * FROM client_requests')).rows).toEqual(before)
     expect((await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations WHERE version<=5 ORDER BY version')).rows).toEqual(history)
     expect((await pool.query('SELECT count(*)::int AS n FROM firm_client_requests')).rows[0].n).toBe(0)
-    expect(await runMigrations(pool)).toEqual([])
+    expect(await runMigrations(pool, migrations.slice(0, 6))).toEqual([])
   })
   it('rolls back migration 006 when an existing later table conflicts', async () => {
     if (!database.ok) throw new Error('A safe test database is required.')

@@ -35,6 +35,7 @@ import { MemoryClientRequestStore, type ClientRequestStore } from './clientReque
 import { createClientRequestRouter } from './clientRequests.js'
 import { createFirmClientRequestRouter } from './firmClientRequests.js'
 import type { FirmClientRequestStore } from './firmClientRequestStore.js'
+import { createCompanyManagementRouter, type CompanyManagementStore } from './companyManagement.js'
 import { createDemoTransactionRegistryRouter } from './transactionRegistry.js'
 import type { QuickBooksReportKey } from './quickbooks.js'
 import { isValidIsoDate } from '../shared/period.js'
@@ -74,6 +75,7 @@ export type AppDependencies = {
   automationRuleStore?: AutomationRuleStore
   clientRequestStore?: ClientRequestStore
   firmClientRequestStore?: FirmClientRequestStore
+  companyManagementStore?: CompanyManagementStore
   now?: () => number
 }
 
@@ -335,6 +337,7 @@ export function createApp(dependencies: AppDependencies) {
   app.use('/api/client-requests/demo', requireDemoAuth, requireCsrf, createClientRequestRouter('demo', clientRequestStore))
   app.use('/api/client-requests/quickbooks', requireAuth, requireCsrf, createClientRequestRouter('quickbooks', clientRequestStore))
   app.use('/api/company-requests', requireAuth, requireCsrf, createFirmClientRequestRouter(dependencies.firmClientRequestStore))
+  app.use('/api/companies', requireAuth, requireCsrf, createCompanyManagementRouter(dependencies.companyManagementStore))
 
   const fail = (response: Response, error: unknown, fallback: string) =>
     response.status(400).json({ error: error instanceof Error ? error.message : fallback })

@@ -6,6 +6,7 @@ import { automationRulesMigration } from './migrations/003_automation_rules.js'
 import { clientRequestsMigration } from './migrations/004_client_requests.js'
 import { firmFoundationMigration } from './migrations/005_firm_foundation.js'
 import { firmClientRequestsMigration } from './migrations/006_firm_client_requests.js'
+import { companyManagementMigration } from './migrations/007_company_management.js'
 
 export type Migration = {
   version: number
@@ -14,7 +15,7 @@ export type Migration = {
   validate?: (client: PoolClient) => Promise<void>
 }
 
-export const migrations: readonly Migration[] = [initialStoreSchemaMigration, reviewDecisionsMigration, automationRulesMigration, clientRequestsMigration, firmFoundationMigration, firmClientRequestsMigration]
+export const migrations: readonly Migration[] = [initialStoreSchemaMigration, reviewDecisionsMigration, automationRulesMigration, clientRequestsMigration, firmFoundationMigration, firmClientRequestsMigration, companyManagementMigration]
 const MIGRATION_LOCK_KEY = '5812402391846201'
 const TRACKING_TABLE = 'ledgerops_schema_migrations'
 

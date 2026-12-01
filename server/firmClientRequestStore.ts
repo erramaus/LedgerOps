@@ -132,8 +132,8 @@ export class PostgresFirmClientRequestStore implements FirmClientRequestStore {
         `SELECT fm.role FROM firm_memberships fm
          JOIN client_memberships cm ON cm.firm_id=fm.firm_id AND cm.user_id=fm.user_id
          JOIN firm_clients fc ON fc.firm_id=cm.firm_id AND fc.id=cm.client_id
-         WHERE fm.firm_id=$1 AND cm.client_id=$2 AND fm.user_id=$3 AND fm.status='active' AND cm.status='active'
-         FOR SHARE OF fm, cm, fc`, [context.firmId, context.clientId, context.userId])
+         WHERE fm.firm_id=$1 AND cm.client_id=$2 AND fm.user_id=$3 AND fm.status='active' AND cm.status='active' AND (NOT $4::boolean OR NOT fc.archived)
+         FOR SHARE OF fm, cm, fc`, [context.firmId, context.clientId, context.userId, write])
       const role = membership.rows[0]?.role
       if (!role || (context.requireOwner && role !== 'owner') || (write && role === 'client_viewer')) throw new CompanyAccessError()
       const result = await work(client)

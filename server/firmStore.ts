@@ -8,6 +8,13 @@ export type FirmUser = { id: string; issuer: string; subject: string }
 export type FirmClient = { id: string; firmId: string; name: string }
 export type FirmMembership = { firmId: string; userId: string; role: FirmRole; status: MembershipStatus }
 export type ClientMembership = { firmId: string; clientId: string; userId: string; status: MembershipStatus }
+export type AccountType = 'business' | 'bookkeeper'
+export type ManagedCompany = FirmClient & { archived: boolean; version: number }
+export type ManagementContext = { firmId: string; userId: string }
+
+export class CompanyConflictError extends Error {
+  constructor() { super('Company operation conflicts with current account or company state.') }
+}
 
 export interface FirmStore {
   readonly durable: boolean
@@ -52,6 +59,65 @@ export class MemoryFirmStore implements FirmStore {
   private clients = new Map<string, FirmClient>()
   private firmMembers = new Map<string, FirmMembership>()
   private clientMembers = new Map<string, ClientMembership>()
+  private accountTypes = new Map<string, AccountType>()
+  private companyState = new Map<string, { archived: boolean; version: number }>()
+
+  private owner(context: ManagementContext) {
+    const membership = this.firmMembers.get(pair(context.firmId, context.userId))
+    if (membership?.status !== 'active' || membership.role !== 'owner' || !this.firms.has(context.firmId)) throw new CompanyAccessError()
+  }
+  private managed(client: FirmClient): ManagedCompany {
+    return { ...client, ...this.companyState.get(client.id)! }
+  }
+  private checkUnique(firmId: string, value: string, except?: string) {
+    if ([...this.clients.values()].some((item) => item.firmId === firmId && item.id !== except && item.name.trim().toLowerCase() === value.toLowerCase())) throw new CompanyConflictError()
+  }
+  async setAccountType(context: ManagementContext, type: AccountType) {
+    this.owner(context)
+    if (type !== 'business' && type !== 'bookkeeper') throw new Error('Invalid account type.')
+    const current = this.accountTypes.get(context.firmId)
+    if (current && current !== type) throw new CompanyConflictError()
+    if (type === 'business' && [...this.clients.values()].filter((item) => item.firmId === context.firmId && !this.companyState.get(item.id)!.archived).length > 1) throw new CompanyConflictError()
+    this.accountTypes.set(context.firmId, type)
+    return type
+  }
+  async listCompanies(context: ManagementContext) {
+    this.owner(context)
+    return { accountType: this.accountTypes.get(context.firmId) ?? null, companies: [...this.clients.values()]
+      .filter((client) => client.firmId === context.firmId && this.clientMembers.get(pair(context.firmId, client.id, context.userId))?.status === 'active')
+      .map((client) => this.managed(client)) }
+  }
+  async getCompany(context: ManagementContext, id: string) {
+    this.owner(context)
+    return this.withClientAccess(context.firmId, id, context.userId, false, () => this.managed(this.clients.get(id)!), true)
+  }
+  async createCompany(context: ManagementContext, value: string) {
+    this.owner(context)
+    const normalized = name(value)
+    if (!this.accountTypes.has(context.firmId)) throw new CompanyConflictError()
+    this.checkUnique(context.firmId, normalized)
+    if (this.accountTypes.get(context.firmId) === 'business' && [...this.clients.values()].some((item) => item.firmId === context.firmId && !this.companyState.get(item.id)!.archived)) throw new CompanyConflictError()
+    const client = { id: randomUUID(), firmId: context.firmId, name: normalized }
+    this.clients.set(client.id, client)
+    this.companyState.set(client.id, { archived: false, version: 1 })
+    this.clientMembers.set(pair(context.firmId, client.id, context.userId), { ...context, clientId: client.id, status: 'active' })
+    return this.managed(client)
+  }
+  async changeCompany(context: ManagementContext, id: string, version: number, change: { name: string } | { archive: true }) {
+    this.owner(context)
+    return this.withClientAccess(context.firmId, id, context.userId, true, () => {
+      const client = this.clients.get(id)!
+      const state = this.companyState.get(id)!
+      if (!Number.isSafeInteger(version) || version < 1 || version >= 2147483647 || state.version !== version) throw new CompanyConflictError()
+      if ('name' in change) {
+        const value = name(change.name)
+        this.checkUnique(context.firmId, value, id)
+        client.name = value
+      } else state.archived = true
+      state.version++
+      return this.managed(client)
+    }, true)
+  }
 
   async createFirm(value: string) {
     const firm = { id: randomUUID(), name: name(value) }
@@ -80,7 +146,10 @@ export class MemoryFirmStore implements FirmStore {
   async createClient(firmId: string, value: string) {
     const client = { id: randomUUID(), firmId, name: name(value) }
     if (!this.firms.has(firmId)) throw new Error('Firm not found.')
+    this.checkUnique(firmId, client.name)
+    if (this.accountTypes.get(firmId) === 'business' && [...this.clients.values()].some((item) => item.firmId === firmId && !this.companyState.get(item.id)!.archived)) throw new CompanyConflictError()
     this.clients.set(client.id, client)
+    this.companyState.set(client.id, { archived: false, version: 1 })
     return { ...client }
   }
   async getClient(firmId: string, clientId: string) {
@@ -125,7 +194,7 @@ export class MemoryFirmStore implements FirmStore {
     const firm = this.firmMembers.get(pair(firmId, userId))
     const client = this.clientMembers.get(pair(firmId, clientId, userId))
     if (firm?.status !== 'active' || client?.status !== 'active' || this.clients.get(clientId)?.firmId !== firmId
-      || !['owner', 'bookkeeper', 'client_viewer'].includes(firm.role) || (requireOwner && firm.role !== 'owner') || (write && firm.role === 'client_viewer')) throw new CompanyAccessError()
+      || !['owner', 'bookkeeper', 'client_viewer'].includes(firm.role) || (requireOwner && firm.role !== 'owner') || (write && (firm.role === 'client_viewer' || this.companyState.get(clientId)?.archived))) throw new CompanyAccessError()
     return work()
   }
   async close() {}
@@ -137,6 +206,80 @@ export class PostgresFirmStore implements FirmStore {
   constructor(databaseUrl: string) {
     this.pool = new pg.Pool({ connectionString: databaseUrl })
     this.pool.on('error', (error) => console.error('[firm store] idle connection error:', error.message))
+  }
+  private async manage<T>(context: ManagementContext, work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query('SELECT id FROM firms WHERE id=$1 FOR UPDATE', [context.firmId])
+      const owner = await client.query("SELECT firm_id FROM firm_memberships WHERE firm_id=$1 AND user_id=$2 AND role='owner' AND status='active' FOR SHARE", [context.firmId, context.userId])
+      if (!owner.rowCount) throw new CompanyAccessError()
+      const result = await work(client)
+      await client.query('COMMIT')
+      return result
+    } catch (error) {
+      try { await client.query('ROLLBACK') } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError], 'Company transaction failed and rollback was not confirmed.')
+      }
+      if (error instanceof Error && 'code' in error && (error.code === '23505' || error.code === '23514')) throw new CompanyConflictError()
+      throw error
+    } finally { client.release() }
+  }
+  async setAccountType(context: ManagementContext, type: AccountType) {
+    if (type !== 'business' && type !== 'bookkeeper') throw new Error('Invalid account type.')
+    return this.manage(context, async (client) => {
+      const result = await client.query<{ account_type: AccountType }>("UPDATE firms SET account_type=$2 WHERE id=$1 AND (account_type IS NULL OR account_type=$2) RETURNING account_type", [context.firmId, type])
+      if (!result.rowCount) throw new CompanyConflictError()
+      return result.rows[0].account_type
+    })
+  }
+  async listCompanies(context: ManagementContext) {
+    return this.manage(context, async (client) => {
+      const firm = await client.query<{ account_type: AccountType | null }>('SELECT account_type FROM firms WHERE id=$1 FOR SHARE', [context.firmId])
+      const rows = await client.query<ManagedCompany>(
+        `SELECT c.id,c.firm_id AS "firmId",c.name,c.archived,c.version FROM firm_clients c
+         JOIN client_memberships cm ON cm.firm_id=c.firm_id AND cm.client_id=c.id AND cm.user_id=$2 AND cm.status='active'
+         WHERE c.firm_id=$1 ORDER BY c.name,c.id FOR SHARE OF c,cm`, [context.firmId, context.userId])
+      return { accountType: firm.rows[0].account_type, companies: rows.rows }
+    })
+  }
+  async getCompany(context: ManagementContext, id: string) {
+    return this.manage(context, (client) => this.findManagedCompany(client, context, id, false))
+  }
+  private async findManagedCompany(client: pg.PoolClient, context: ManagementContext, id: string, write: boolean) {
+    const result = await client.query<ManagedCompany>(
+      `SELECT c.id,c.firm_id AS "firmId",c.name,c.archived,c.version FROM firm_clients c
+       JOIN client_memberships cm ON cm.firm_id=c.firm_id AND cm.client_id=c.id AND cm.user_id=$3 AND cm.status='active'
+       WHERE c.firm_id=$1 AND c.id=$2 AND (NOT $4::boolean OR NOT c.archived) FOR SHARE OF c,cm`, [context.firmId, id, context.userId, write])
+    if (!result.rowCount) throw new CompanyAccessError()
+    return result.rows[0]
+  }
+  async createCompany(context: ManagementContext, value: string) {
+    const companyName = name(value)
+    return this.manage(context, async (client) => {
+      const firm = await client.query<{ account_type: AccountType | null }>('SELECT account_type FROM firms WHERE id=$1 FOR UPDATE', [context.firmId])
+      if (!firm.rows[0]?.account_type) throw new CompanyConflictError()
+      const result = await client.query<ManagedCompany>('INSERT INTO firm_clients(id,firm_id,name) VALUES($1,$2,$3) RETURNING id,firm_id AS "firmId",name,archived,version', [randomUUID(), context.firmId, companyName])
+      await client.query("INSERT INTO client_memberships(firm_id,client_id,user_id,status) VALUES($1,$2,$3,'active')", [context.firmId, result.rows[0].id, context.userId])
+      return result.rows[0]
+    })
+  }
+  async changeCompany(context: ManagementContext, id: string, version: number, change: { name: string } | { archive: true }) {
+    if (!Number.isSafeInteger(version) || version < 1 || version >= 2147483647) throw new CompanyConflictError()
+    const newName = 'name' in change ? name(change.name) : undefined
+    return this.manage(context, async (client) => {
+      // Take an exclusive company lock before checking its version to serialize competing writers.
+      const result = await client.query<ManagedCompany>(
+        `SELECT c.id,c.firm_id AS "firmId",c.name,c.archived,c.version FROM firm_clients c
+         JOIN client_memberships cm ON cm.firm_id=c.firm_id AND cm.client_id=c.id AND cm.user_id=$3 AND cm.status='active'
+         WHERE c.firm_id=$1 AND c.id=$2 AND NOT c.archived FOR UPDATE OF c FOR SHARE OF cm`, [context.firmId, id, context.userId])
+      if (!result.rowCount) throw new CompanyAccessError()
+      if (result.rows[0].version !== version) throw new CompanyConflictError()
+      const updated = await client.query<ManagedCompany>(
+        'UPDATE firm_clients SET name=$3,archived=$4,version=version+1 WHERE firm_id=$1 AND id=$2 RETURNING id,firm_id AS "firmId",name,archived,version',
+        [context.firmId, id, newName ?? result.rows[0].name, 'archive' in change])
+      return updated.rows[0]
+    })
   }
   async createFirm(value: string) {
     const firm = { id: randomUUID(), name: name(value) }
@@ -167,8 +310,19 @@ export class PostgresFirmStore implements FirmStore {
   }
   async createClient(firmId: string, value: string) {
     const client = { id: randomUUID(), firmId, name: name(value) }
-    await this.pool.query('INSERT INTO firm_clients (id, firm_id, name) VALUES ($1, $2, $3)', [client.id, firmId, client.name])
-    return client
+    const connection = await this.pool.connect()
+    try {
+      await connection.query('BEGIN')
+      await connection.query('SELECT id FROM firms WHERE id=$1 FOR UPDATE', [firmId])
+      await connection.query('INSERT INTO firm_clients (id, firm_id, name) VALUES ($1, $2, $3)', [client.id, firmId, client.name])
+      await connection.query('COMMIT')
+      return client
+    } catch (error) {
+      try { await connection.query('ROLLBACK') } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError], 'Client creation failed and rollback was not confirmed.')
+      }
+      throw error
+    } finally { connection.release() }
   }
   async getClient(firmId: string, clientId: string) {
     const result = await this.pool.query<{ id: string; firm_id: string; name: string }>('SELECT id, firm_id, name FROM firm_clients WHERE firm_id=$1 AND id=$2', [firmId, clientId])

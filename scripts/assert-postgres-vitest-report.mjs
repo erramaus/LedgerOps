@@ -165,6 +165,19 @@ for (const [suite, titles] of [
     'rolls back API writes when activity insertion fails',
     'rechecks the owner role inside the transaction after the session check',
   ]],
+  ['company management contract: postgres', [
+    'supports one active business company and preserves archived request history',
+    'supports bookkeepers, ownership grants, duplicate prevention and revocation',
+    'serializes competing creations and versioned updates',
+    'refuses business configuration when existing companies exceed the active limit',
+  ]],
+  ['PostgreSQL company management constraints', [
+    'upgrades 006 without changing company ownership, grants or request history',
+    'waits for an archive to commit before denying a request write',
+    'enforces company ownership, normalized names and business limits at the database boundary',
+    'rolls back company creation when its owner grant fails',
+    'rolls back migration 007 on pre-existing duplicate names',
+  ]],
 ]) {
   for (const title of titles) {
     if (!assertions.some((test) => test.status === 'passed'
