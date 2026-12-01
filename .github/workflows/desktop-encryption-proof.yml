@@ -1,0 +1,99 @@
+name: Isolated packaged encryption proof
+on:
+  push:
+    branches:
+      - verify/migration-diagnostic
+    paths:
+      - .github/workflows/desktop-encryption-proof.yml
+      - experimental/desktop-encryption-proof/**
+permissions:
+  contents: read
+defaults:
+  run:
+    working-directory: experimental/desktop-encryption-proof
+jobs:
+  create-synthetic-fixtures:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: win32
+            architecture: x64
+          - runner: macos-15
+            platform: darwin
+            architecture: arm64
+          - runner: macos-15-intel
+            platform: darwin
+            architecture: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.18.0'
+          cache: npm
+          cache-dependency-path: experimental/desktop-encryption-proof/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - shell: pwsh
+        run: |
+          npx electron-packager . LedgerOpsEncryptionProof --platform=${{ matrix.platform }} --arch=${{ matrix.architecture }} --out="$env:RUNNER_TEMP/ledgerops-proof"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $root = "$env:RUNNER_TEMP/ledgerops-proof/LedgerOpsEncryptionProof-${{ matrix.platform }}-${{ matrix.architecture }}"
+          if ("${{ matrix.platform }}" -eq "win32") { $exe = "$root/LedgerOpsEncryptionProof.exe" } else { $exe = "$root/LedgerOpsEncryptionProof.app/Contents/MacOS/LedgerOpsEncryptionProof" }
+          node run-packaged.cjs $exe "$env:RUNNER_TEMP/basic-result.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:LEDGEROPS_PROOF_INTEROP_MODE = "create"
+          $env:LEDGEROPS_PROOF_INTEROP_DIRECTORY = "$env:RUNNER_TEMP/fictional-fixture"
+          node run-packaged.cjs $exe "$env:RUNNER_TEMP/create-result.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fictional-fixture-${{ matrix.platform }}-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/fictional-fixture/synthetic-interoperability.sqlite
+          retention-days: 1
+          if-no-files-found: error
+  read-synthetic-fixtures:
+    needs: create-synthetic-fixtures
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: win32
+            architecture: x64
+          - runner: macos-15
+            platform: darwin
+            architecture: arm64
+          - runner: macos-15-intel
+            platform: darwin
+            architecture: x64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.18.0'
+          cache: npm
+          cache-dependency-path: experimental/desktop-encryption-proof/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: fictional-fixture-*
+          path: ${{ runner.temp }}/fixtures
+      - shell: pwsh
+        run: |
+          npx electron-packager . LedgerOpsEncryptionProof --platform=${{ matrix.platform }} --arch=${{ matrix.architecture }} --out="$env:RUNNER_TEMP/ledgerops-proof"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $root = "$env:RUNNER_TEMP/ledgerops-proof/LedgerOpsEncryptionProof-${{ matrix.platform }}-${{ matrix.architecture }}"
+          if ("${{ matrix.platform }}" -eq "win32") { $exe = "$root/LedgerOpsEncryptionProof.exe" } else { $exe = "$root/LedgerOpsEncryptionProof.app/Contents/MacOS/LedgerOpsEncryptionProof" }
+          $env:LEDGEROPS_PROOF_INTEROP_MODE = "read"
+          foreach ($fixture in @("fictional-fixture-win32-x64", "fictional-fixture-darwin-arm64", "fictional-fixture-darwin-x64")) {
+            $env:LEDGEROPS_PROOF_INTEROP_DIRECTORY = "$env:RUNNER_TEMP/fixtures/$fixture"
+            node run-packaged.cjs $exe "$env:RUNNER_TEMP/read-$fixture.json"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
