@@ -24,6 +24,21 @@ if (report.numPendingTests !== 0) {
 }
 
 const assertions = (report.testResults ?? []).flatMap((result) => result.assertionResults ?? [])
+for (const title of [
+  'enforces company ownership, active grants and archived write restrictions',
+  'records complete append-only scoped audit alongside the decision',
+  'serializes competing writes and rejects stale duplicate operations',
+  'rolls back the decision when audit insertion fails',
+  'rejects invalid and stale evidence and malformed decisions without mutation',
+  'holds authorization and archive row locks until commit',
+  'waits for a concurrent revocation and denies the subsequent decision',
+]) {
+  if (!assertions.some((test) => test.status === 'passed'
+    && test.ancestorTitles?.includes('PostgreSQL authorized review fixture') && test.title === title)) {
+    console.error(`Required PostgreSQL authorized review test did not pass: ${title}.`)
+    process.exit(1)
+  }
+}
 const passed = (ancestor, title) => assertions.some((test) =>
   test.status === 'passed'
   && test.ancestorTitles?.includes('storage contract: postgres')
