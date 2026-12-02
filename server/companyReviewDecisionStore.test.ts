@@ -119,9 +119,9 @@ describe.skipIf(!database.ok)('PostgreSQL authenticated company review decisions
       authenticatedAt: Date.now() - 1_000,
     })
     await expect(f.store.read(otherFirmActor, f.companyId, f.findingId)).rejects.toMatchObject({ code: 'FORBIDDEN' })
+    expect((await f.store.read(f.owner, f.companyId, f.findingId)).audit).toEqual([])
     await f.pool.query("INSERT INTO firm_memberships(firm_id,user_id,role,status) VALUES($1,$2,'owner','active')", [f.otherFirmId, f.userId])
     await expect(f.store.read(f.owner, f.companyId, f.findingId)).rejects.toMatchObject({ code: 'FORBIDDEN' })
-    expect((await f.store.read(f.owner, f.companyId, f.findingId)).audit).toEqual([])
   })
 
   it('allows authorized archived reads but denies all archived-company writes', async () => {
