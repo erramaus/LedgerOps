@@ -388,6 +388,11 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
   it('blocks posting through the application database role and prevents that role dropping the lockout', async () => {
     const fixture = await setup()
     const owner = fixture.actorFor(fixture.ownerId, fixture.ownerSubject)
+    await expect(fixture.app.query(
+      `UPDATE client_memberships SET status='revoked'
+       WHERE firm_id=$1 AND client_id=$2 AND user_id=$3`,
+      [fixture.firmId, fixture.companyId, fixture.ownerId],
+    )).rejects.toMatchObject({ code: '42501' })
     await fixture.service.provisionPeriods(owner, fixture.companyId, '2025-01', '2025-01')
     const draft = await fixture.service.createJournalDraft(owner, fixture.companyId, {
       date: '2025-01-15',

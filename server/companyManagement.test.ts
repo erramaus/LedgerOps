@@ -138,7 +138,7 @@ describe.skipIf(!database.ok)('PostgreSQL company management constraints', () =>
     const before = (await pool.query('SELECT * FROM firm_client_requests')).rows
     const grantBefore = (await pool.query('SELECT * FROM client_memberships')).rows
     const history = (await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations ORDER BY version')).rows
-    expect(await runMigrations(pool)).toEqual([7, 8, 9, 10])
+    expect(await runMigrations(pool)).toEqual([7, 8, 9, 10, 11])
     expect((await pool.query('SELECT * FROM firm_client_requests')).rows).toEqual(before)
     expect((await pool.query('SELECT * FROM client_memberships')).rows).toEqual(grantBefore)
     expect((await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations WHERE version<=6 ORDER BY version')).rows).toEqual(history)

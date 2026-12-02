@@ -35,12 +35,16 @@ The service provides:
 - Journal draft creation, editing, validation, soft deletion, and paginated
   history reads.
 
-Writes run in PostgreSQL transactions, lock the relevant company, membership,
-grant, period, journal, and account rows, require expected versions, validate
+Writes run in PostgreSQL transactions, require expected versions, validate
 drafts against authoritative database records, and write audit events in the
-same transaction. The shared company-ledger validator remains the accounting
-contract. No account-creation, period-reopening, or posting operation is
-provided.
+same transaction. The service locks period, journal, and account rows. Database
+triggers recheck company status and actor permissions under share locks; the
+runtime role needs no UPDATE grant on firm or company membership tables.
+Read operations recheck current membership and grants but do not lock those
+rows, so a read already in flight can complete during a concurrent revocation;
+requests that start after revocation commits are denied. The shared
+company-ledger validator remains the accounting contract. No account-creation,
+period-reopening, or posting operation is provided.
 
 ## Posting lockout and credential requirements
 
@@ -49,6 +53,13 @@ Migration 010 adds and validates
 database constraint independent of service methods and rejects direct SQL
 attempts to post, including attempts by the simulated application role in the
 integration tests.
+
+Migration 011 replaces the company/actor trigger functions with
+`SECURITY DEFINER` variants whose `search_path` is pinned to `pg_catalog`.
+They use safely schema-qualified dynamic queries to retain share locks on
+company and membership rows without granting the application role permission
+to update authorization data. This supports write-time revocation/archive
+serialization while keeping application grants least-privilege.
 
 A PostgreSQL table owner, schema owner, superuser, or role-administration
 credential could remove or bypass protections. The service therefore fails

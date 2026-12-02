@@ -63,10 +63,13 @@ Build a future service in layers, with no route importing SQL directly:
    repository interface, not a database URL or browser-supplied snapshot.
 4. **PostgreSQL adapter.** The adapter loads authoritative account, period,
    journal, line, and reference rows by composite firm/company keys. Every
-   write runs in one transaction, locks authorization rows and relevant
-   company/period/journal/account/source rows, checks expected versions, then
-   writes records and audit together. PostgreSQL deferred audit constraints
-   must pass at commit or the entire operation rolls back.
+   write runs in one transaction, locks relevant period/journal/account/source
+   rows, checks expected versions, then writes records and audit together.
+   Migration 011 makes the database actor/company triggers security-definer
+   functions with a pinned `pg_catalog` search path; those triggers acquire
+   authorization and company row locks without granting the runtime role
+   mutation privileges on membership tables. Deferred audit constraints must
+   pass at commit or the entire operation rolls back.
 5. **Transport.** Future API routers do input-shape validation and call the
    service with the server-issued actor. They do not duplicate accounting
    calculations or implement their own persistence.
@@ -74,13 +77,15 @@ Build a future service in layers, with no route importing SQL directly:
    domain/repository contract later, but it requires a separately approved
    local identity, encryption, key recovery, and synchronization design.
 
-Use a canonical lock order across all ledger mutations to reduce deadlocks:
-firm membership, company grant, company row, accounting period, journal
-header, account/source rows in stable ID order, then audit insert. Hold locks
-through commit. Membership revocation or company archival must serialize
-against in-flight operations; if the revocation/archive commits first, the
-ledger operation must fail. Use row locks in addition to expected-version
-updates; versions do not replace authorization or locking.
+Use deterministic row locking for periods, journals, and referenced accounts,
+and keep those locks through commit. For writes, the database triggers recheck
+membership, company grant, and archive state while acquiring share locks; a
+revocation or archive that commits first is therefore rejected. The runtime
+role remains read-only on authorization tables. Read-only operations check
+current membership and grants on each request but do not lock those rows, so a
+read already in progress may complete while a revocation commits; requests
+started after the revocation commit are denied. Expected-version updates do
+not replace these authorization or data locks.
 
 ## Authorization and recommended permissions
 
@@ -129,10 +134,10 @@ following operations can be developed and tested independently:
 - **View periods:** return scoped status and date boundaries. A closed or
   locked period remains readable.
 - **Create draft:** validate a bounded payload; derive identity and scope on
-  the server; lock active company authorization and the open period; load
-  active accounts from PostgreSQL; validate balanced integer-cent lines and
-  the $1 billion maximum; create draft header/lines and append audit in one
-  transaction.
+  the server; recheck authorization in the database write triggers; lock the
+  open period; load active accounts from PostgreSQL; validate balanced
+  integer-cent lines and the $1 billion maximum; create draft header/lines and
+  append audit in one transaction.
 - **Edit draft:** require an expected journal version, lock the draft, period,
   and referenced accounts, reject archived companies or closed/locked periods,
   validate the complete proposed journal against fresh DB state, bump the
@@ -237,10 +242,12 @@ implemented or approved by this plan.
 ## Remaining safeguards and integration gates
 
 1. Migration 010 now blocks every `posted` journal row with a validated
-   database constraint. The service rejects superuser, schema/table-owner, and
-   role-administration database credentials. The actual runtime credential
-   still must be provisioned and independently verified as least-privilege
-   before deployment; that environment configuration is not established here.
+   database constraint. Migration 011 preserves database authorization row
+   locks without granting membership-table update privileges. The service
+   rejects superuser, schema/table-owner, and role-administration database
+   credentials. The actual runtime credential still must be provisioned and
+   independently verified as least-privilege before deployment; that
+   environment configuration is not established here.
 2. The service requires an explicit active company grant for owners and
    bookkeepers, even though migration 009's actor trigger treats owners
    differently. Keep the service as the only future application write boundary
@@ -253,9 +260,8 @@ implemented or approved by this plan.
    call an authorized service operation before draft creation.
 5. Add privacy-reviewed audit detail schemas, retention, restricted
    audit readers, monitoring, and restore validation.
-6. Run the required PostgreSQL service and lockout tests in PostgreSQL 18 CI.
-   Local PostgreSQL was unavailable during Step 4M, so those integration
-   assertions remain pending CI. Add route/CSRF tests if and when routes are
+6. Require the PostgreSQL service, authorization-lock, and posting-lockout
+   tests in PostgreSQL 18 CI. Add route/CSRF tests if and when routes are
    separately approved.
 7. Decide production rollout/rollback, schema
    availability, company onboarding, chart templates, fiscal settings, and

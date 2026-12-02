@@ -363,8 +363,7 @@ export class PostgresCompanyLedgerService {
        FROM firm_users users
        JOIN firm_memberships membership ON membership.user_id = users.id
        WHERE users.oidc_issuer = $1 AND users.oidc_subject = $2 AND users.id = $3
-         AND membership.firm_id = $4 AND membership.status = 'active'
-       FOR SHARE OF users, membership`,
+         AND membership.firm_id = $4 AND membership.status = 'active'`,
       [identity.issuer, identity.subject, identity.userId, identity.firmId],
     )
     const role = membership.rows[0]?.role
@@ -374,8 +373,7 @@ export class PostgresCompanyLedgerService {
 
     const grant = await client.query<{ status: string }>(
       `SELECT status FROM client_memberships
-       WHERE firm_id = $1 AND client_id = $2 AND user_id = $3
-       FOR SHARE`,
+       WHERE firm_id = $1 AND client_id = $2 AND user_id = $3`,
       [identity.firmId, companyId, identity.userId],
     )
     if (grant.rows[0]?.status !== 'active') {
@@ -383,7 +381,7 @@ export class PostgresCompanyLedgerService {
     }
 
     const company = await client.query<{ archived: boolean }>(
-      'SELECT archived FROM firm_clients WHERE firm_id = $1 AND id = $2 FOR SHARE',
+      'SELECT archived FROM firm_clients WHERE firm_id = $1 AND id = $2',
       [identity.firmId, companyId],
     )
     if (!company.rows[0]) throw new CompanyLedgerServiceError('NOT_FOUND', 'Company unavailable.')
