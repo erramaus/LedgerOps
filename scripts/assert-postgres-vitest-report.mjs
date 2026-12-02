@@ -136,6 +136,8 @@ const migrationTests = [
   'detects an altered checksum for an already-applied migration without changing the schema',
   'detects an altered checksum for migration 002 without changing its schema',
   'applies migration 008 to a populated 001–007 schema without changing existing records or checksums',
+  'applies migration 009 to an existing 001–008 schema without changing prior migration checksums',
+  'rolls back migration 009 on a conflicting pre-existing relation without changing migrations 001–008',
   'rolls back migration 008 on a conflicting pre-existing relation without recording or changing migrations 001–007',
   'serializes concurrent migration processes using the database advisory lock',
   'adopts compatible legacy tables and preserves records',
@@ -166,6 +168,31 @@ for (const title of [
     console.error(`Required PostgreSQL automation rule test did not pass: ${title}.`)
     process.exit(1)
   }
+}
+
+const companyLedgerSuite = testResults.find((result) =>
+  typeof result?.name === 'string' && result.name.includes('companyLedgerPostgres.test.ts'))
+if (!companyLedgerSuite) {
+  console.error('Required company-ledger PostgreSQL suite was not executed.')
+  process.exit(1)
+}
+const companyLedgerAssertions = companyLedgerSuite.assertionResults ?? []
+const requiredCompanyLedgerTitles = [
+  'keeps company ownership composite and rejects a line referencing another company account',
+  'requires balanced posted journals and enforces the approved maximum total',
+  'posts balanced journals and rejects subsequent header or line mutation',
+  'serializes competing optimistic versions and rejects the stale update',
+  'requires active owners or explicitly granted bookkeepers for ledger writes',
+  'rolls back a ledger mutation if its atomic audit row is missing',
+  'keeps audit append-only and prohibits hard deletion of ledger records',
+  'blocks period close while drafts remain and requires reasons and owner approval to reopen',
+  'requires exact reversals and refuses writes after company archival',
+]
+if (companyLedgerAssertions.length !== requiredCompanyLedgerTitles.length
+  || companyLedgerAssertions.some((test) => test.status !== 'passed')
+  || requiredCompanyLedgerTitles.some((title) => !companyLedgerAssertions.some((test) => test.title === title && test.status === 'passed'))) {
+  console.error('Required company-ledger PostgreSQL coverage did not fully pass.')
+  process.exit(1)
 }
 
 for (const title of [
