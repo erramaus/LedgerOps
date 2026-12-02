@@ -85,15 +85,15 @@ type AccountRow = {
 }
 type PeriodRow = {
   period_key: string
-  period_start: string
-  period_end: string
+  period_start: Date | string
+  period_end: Date | string
   status: CompanyAccountingPeriod['status']
   version: number
 }
 type JournalRow = {
   id: string
   period_key: string
-  entry_date: string
+  entry_date: Date | string
   memo: string
   status: 'draft' | 'posted' | 'deleted'
   version: number
@@ -214,13 +214,17 @@ function mapPeriod(row: PeriodRow, scope: ActorIdentity, companyId: string): Com
     key: row.period_key,
     status: row.status,
     version: row.version,
-    startDate: row.period_start,
-    endDate: row.period_end,
+    startDate: isoDate(row.period_start),
+    endDate: isoDate(row.period_end),
   }
 }
 
 function iso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString()
+}
+
+function isoDate(value: Date | string): string {
+  return value instanceof Date ? value.toISOString().slice(0, 10) : value
 }
 
 function mapLine(row: JournalLineRow, scope: ActorIdentity, companyId: string): CompanyJournalLine {
@@ -254,7 +258,7 @@ function mapJournal(
     companyId,
     id: row.id,
     periodKey: row.period_key,
-    date: row.entry_date,
+    date: isoDate(row.entry_date),
     memo: row.memo,
     status: row.status,
     version: row.version,
