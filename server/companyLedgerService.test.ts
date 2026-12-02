@@ -7,7 +7,10 @@ import {
   PostgresCompanyLedgerService,
 } from './companyLedgerService.js'
 import { assertCompanyLedgerRuntimeRole } from './companyLedgerDatabase.js'
-import { createCompanyLedgerContextToken } from './companyLedgerContext.js'
+import {
+  COMPANY_LEDGER_CONTEXT_SETTING,
+  createCompanyLedgerContextToken,
+} from './companyLedgerContext.js'
 import { runMigrations } from './migrations.js'
 import { createIsolatedSchema, decideFromEnvironment, type IsolatedSchema } from './testDatabase.js'
 
@@ -82,6 +85,16 @@ async function setup() {
     const seed = await admin.connect()
     try {
       await seed.query('BEGIN')
+      const ownerContext = createCompanyLedgerContextToken({
+        issuer,
+        subject: ownerSubject,
+        firmId,
+        userId: ownerId,
+      }, companyId, contextSecret)
+      await seed.query(
+        'SELECT set_config($1,$2,true)',
+        [COMPANY_LEDGER_CONTEXT_SETTING, ownerContext],
+      )
       await seed.query(
         `INSERT INTO company_ledger_accounts
        (firm_id,company_id,id,code,name,account_class,created_by,updated_by)
