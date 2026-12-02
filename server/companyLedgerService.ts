@@ -1,0 +1,875 @@
+import { randomUUID } from 'node:crypto'
+import pg from 'pg'
+import {
+  MAX_COMPANY_JOURNAL_TOTAL_CENTS,
+  validateCompanyJournalDraft,
+  type CompanyAccountingPeriod,
+  type CompanyJournalEntry,
+  type CompanyJournalLine,
+  type CompanyLedgerAccount,
+  type CompanyLedgerSnapshot,
+  type CompanyJournalDraftResult,
+} from '../shared/companyLedger.js'
+import { isValidIsoDate } from '../shared/period.js'
+import { SESSION_ABSOLUTE_MS } from './config.js'
+import { validateOwnerIdentity } from './ownerMembership.js'
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const periodKeyPattern = /^[0-9]{4}-(0[1-9]|1[0-2])$/
+const maxJournalLines = 200
+const maxPeriodProvisionMonths = 120
+
+export type CompanyLedgerActor = {
+  readonly __companyLedgerActor: unique symbol
+}
+
+type ActorIdentity = Readonly<{
+  issuer: string
+  subject: string
+  firmId: string
+  userId: string
+  expiresAt: number
+}>
+
+const issuedActors = new WeakMap<object, ActorIdentity>()
+
+type AuthenticatedSession = {
+  user?: { sub?: unknown }
+  ownerIdentity?: { issuer?: unknown; firmId?: unknown; userId?: unknown }
+  authenticatedAt?: unknown
+}
+
+export class CompanyLedgerServiceError extends Error {
+  constructor(
+    readonly code: 'INVALID' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFLICT' | 'UNAVAILABLE',
+    message: string,
+  ) {
+    super(message)
+    this.name = 'CompanyLedgerServiceError'
+  }
+}
+
+export type JournalLineInput = {
+  accountId: string
+  debitCents: number
+  creditCents: number
+  memo?: string
+}
+
+export type CreateJournalDraftInput = {
+  date: string
+  memo: string
+  expectedPeriodVersion: number
+  lines: JournalLineInput[]
+}
+
+export type EditJournalDraftInput = {
+  expectedVersion: number
+  memo: string
+  lines: JournalLineInput[]
+}
+
+export type JournalHistoryCursor = {
+  date: string
+  id: string
+}
+
+type AuthorizedActor = ActorIdentity & { role: 'owner' | 'bookkeeper' | 'client_viewer' }
+type AccountRow = {
+  id: string
+  code: string
+  name: string
+  account_class: CompanyLedgerAccount['accountClass']
+  status: CompanyLedgerAccount['status']
+  version: number
+}
+type PeriodRow = {
+  period_key: string
+  period_start: string
+  period_end: string
+  status: CompanyAccountingPeriod['status']
+  version: number
+}
+type JournalRow = {
+  id: string
+  period_key: string
+  entry_date: string
+  memo: string
+  status: 'draft' | 'posted' | 'deleted'
+  version: number
+  created_at: Date | string
+  updated_at: Date | string
+}
+type JournalLineRow = {
+  line_id: string
+  entry_id: string
+  account_id: string
+  debit_cents: string | number
+  credit_cents: string | number
+  memo: string
+}
+
+const plainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const parseVersion = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value < 2147483647
+
+function assertUuid(value: unknown, label: string): asserts value is string {
+  if (typeof value !== 'string' || !uuid.test(value)) {
+    throw new CompanyLedgerServiceError('INVALID', `Invalid ${label}.`)
+  }
+}
+
+function dbFailure(error: unknown): CompanyLedgerServiceError | null {
+  if (!plainObject(error) || typeof error.code !== 'string') return null
+  if (error.code === '42501') return new CompanyLedgerServiceError('FORBIDDEN', 'Company ledger access denied.')
+  if (error.code === '23505' || error.code === '40001' || error.code === '40P01') {
+    return new CompanyLedgerServiceError('CONFLICT', 'The company ledger changed; reload and retry.')
+  }
+  if (error.code === '23514' || error.code === '23503' || error.code === '22P02') {
+    return new CompanyLedgerServiceError('INVALID', 'The company ledger operation violates a data constraint.')
+  }
+  if (error.code.startsWith('08') || error.code === '57P01') {
+    return new CompanyLedgerServiceError('UNAVAILABLE', 'Company ledger storage is unavailable.')
+  }
+  return null
+}
+
+export function companyLedgerActorFromSession(
+  session: unknown,
+): CompanyLedgerActor {
+  if (!plainObject(session)) {
+    throw new CompanyLedgerServiceError('FORBIDDEN', 'A real authenticated session is required.')
+  }
+  const identity = session as AuthenticatedSession
+  const issuer = identity.ownerIdentity?.issuer
+  const subject = identity.user?.sub
+  const firmId = identity.ownerIdentity?.firmId
+  const userId = identity.ownerIdentity?.userId
+  const authenticatedAt = identity.authenticatedAt
+  const currentTime = Date.now()
+  if (typeof issuer !== 'string' || typeof subject !== 'string'
+    || typeof firmId !== 'string' || !uuid.test(firmId)
+    || typeof userId !== 'string' || !uuid.test(userId)
+    || typeof authenticatedAt !== 'number' || !Number.isSafeInteger(authenticatedAt)
+    || authenticatedAt <= 0 || authenticatedAt > currentTime
+    || currentTime - authenticatedAt >= SESSION_ABSOLUTE_MS) {
+    throw new CompanyLedgerServiceError('FORBIDDEN', 'A real authenticated session is required.')
+  }
+  try {
+    validateOwnerIdentity({ issuer, subject })
+  } catch {
+    throw new CompanyLedgerServiceError('FORBIDDEN', 'A real authenticated session is required.')
+  }
+
+  const token = Object.freeze({})
+  issuedActors.set(token, Object.freeze({
+    issuer,
+    subject,
+    firmId,
+    userId,
+    expiresAt: authenticatedAt + SESSION_ABSOLUTE_MS,
+  }))
+  return token as CompanyLedgerActor
+}
+
+function validateLines(lines: unknown): asserts lines is JournalLineInput[] {
+  if (!Array.isArray(lines) || lines.length < 2 || lines.length > maxJournalLines) {
+    throw new CompanyLedgerServiceError('INVALID', `A journal must contain 2 to ${maxJournalLines} lines.`)
+  }
+  for (const line of lines) {
+    if (!plainObject(line)
+      || Object.keys(line).some((key) => !['accountId', 'debitCents', 'creditCents', 'memo'].includes(key))) {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid journal line.')
+    }
+    assertUuid(line.accountId, 'account ID')
+    if (!Number.isSafeInteger(line.debitCents) || !Number.isSafeInteger(line.creditCents)
+      || (line.memo !== undefined && (typeof line.memo !== 'string' || line.memo.length > 1000))) {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid journal line amounts or memo.')
+    }
+  }
+}
+
+function mapAccount(row: AccountRow, scope: ActorIdentity, companyId: string): CompanyLedgerAccount {
+  return {
+    firmId: scope.firmId,
+    companyId,
+    id: row.id,
+    code: row.code,
+    name: row.name,
+    accountClass: row.account_class,
+    status: row.status,
+    version: row.version,
+  }
+}
+
+function mapPeriod(row: PeriodRow, scope: ActorIdentity, companyId: string): CompanyAccountingPeriod & {
+  startDate: string
+  endDate: string
+} {
+  return {
+    firmId: scope.firmId,
+    companyId,
+    key: row.period_key,
+    status: row.status,
+    version: row.version,
+    startDate: row.period_start,
+    endDate: row.period_end,
+  }
+}
+
+function iso(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString()
+}
+
+function mapLine(row: JournalLineRow, scope: ActorIdentity, companyId: string): CompanyJournalLine {
+  const debitCents = Number(row.debit_cents)
+  const creditCents = Number(row.credit_cents)
+  if (!Number.isSafeInteger(debitCents) || !Number.isSafeInteger(creditCents)
+    || debitCents > MAX_COMPANY_JOURNAL_TOTAL_CENTS || creditCents > MAX_COMPANY_JOURNAL_TOTAL_CENTS) {
+    throw new CompanyLedgerServiceError('UNAVAILABLE', 'Stored journal amounts are invalid.')
+  }
+  return {
+    firmId: scope.firmId,
+    companyId,
+    id: row.line_id,
+    entryId: row.entry_id,
+    accountId: row.account_id,
+    debitCents,
+    creditCents,
+    memo: row.memo,
+  }
+}
+
+function mapJournal(
+  row: JournalRow,
+  lines: CompanyJournalLine[],
+  scope: ActorIdentity,
+  companyId: string,
+): CompanyJournalEntry {
+  if (row.status === 'deleted') throw new CompanyLedgerServiceError('NOT_FOUND', 'Journal entry unavailable.')
+  return {
+    firmId: scope.firmId,
+    companyId,
+    id: row.id,
+    periodKey: row.period_key,
+    date: row.entry_date,
+    memo: row.memo,
+    status: row.status,
+    version: row.version,
+    lines,
+    createdAt: iso(row.created_at),
+    updatedAt: iso(row.updated_at),
+  }
+}
+
+function periodParts(key: string) {
+  if (!periodKeyPattern.test(key)) throw new CompanyLedgerServiceError('INVALID', 'Invalid accounting period.')
+  const [yearText, monthText] = key.split('-')
+  const year = Number(yearText)
+  const month = Number(monthText)
+  if (year < 1) throw new CompanyLedgerServiceError('INVALID', 'Invalid accounting period.')
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+  return { year, month, start: `${yearText}-${monthText}-01`, end: `${yearText}-${monthText}-${String(days).padStart(2, '0')}` }
+}
+
+function periodRange(start: string, end: string): string[] {
+  const first = periodParts(start)
+  const last = periodParts(end)
+  const distance = (last.year - first.year) * 12 + last.month - first.month
+  if (distance < 0 || distance >= maxPeriodProvisionMonths) {
+    throw new CompanyLedgerServiceError('INVALID', `Accounting period provisioning is limited to ${maxPeriodProvisionMonths} consecutive months.`)
+  }
+  return Array.from({ length: distance + 1 }, (_unused, index) => {
+    const serial = first.year * 12 + first.month - 1 + index
+    const year = Math.floor(serial / 12)
+    const month = serial % 12 + 1
+    return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`
+  })
+}
+
+export class PostgresCompanyLedgerService {
+  private readonly pool: pg.Pool
+
+  constructor(databaseUrl: string, private readonly now: () => Date = () => new Date()) {
+    this.pool = new pg.Pool({ connectionString: databaseUrl })
+    this.pool.on('error', () => console.error('[company ledger] idle database connection error; details suppressed.'))
+  }
+
+  async close() {
+    await this.pool.end()
+  }
+
+  private async transaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.pool.connect()
+    try {
+      await client.query('BEGIN')
+      await this.assertRestrictedDatabaseRole(client)
+      const result = await work(client)
+      await client.query('COMMIT')
+      return result
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK')
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError], 'Company ledger transaction failed and rollback was not confirmed.')
+      }
+      throw dbFailure(error) ?? error
+    } finally {
+      client.release()
+    }
+  }
+
+  private async assertRestrictedDatabaseRole(client: pg.PoolClient) {
+    const result = await client.query<{ is_superuser: boolean; can_create_roles: boolean; can_own_schema: boolean; can_own_ledger: boolean }>(
+      `SELECT role.rolsuper AS is_superuser, role.rolcreaterole AS can_create_roles,
+        pg_has_role(current_user, namespace.nspowner, 'MEMBER') AS can_own_schema,
+        EXISTS (
+          SELECT 1 FROM pg_class relation
+          WHERE relation.relnamespace = namespace.oid
+            AND relation.relname = 'company_journal_entries'
+            AND pg_has_role(current_user, relation.relowner, 'MEMBER')
+        ) AS can_own_ledger
+       FROM pg_roles role
+       JOIN pg_namespace namespace ON namespace.nspname = current_schema()
+       WHERE role.rolname = current_user`,
+    )
+    const role = result.rows[0]
+    if (!role || role.is_superuser || role.can_create_roles || role.can_own_schema || role.can_own_ledger) {
+      throw new CompanyLedgerServiceError(
+        'UNAVAILABLE',
+        'Ledger storage requires a restricted non-owner database role; configure least-privilege credentials.',
+      )
+    }
+  }
+
+  private async authorize(
+    client: pg.PoolClient,
+    actor: CompanyLedgerActor,
+    companyId: string,
+    write: boolean,
+    ownerOnly = false,
+  ): Promise<AuthorizedActor> {
+    assertUuid(companyId, 'company ID')
+    const identity = typeof actor === 'object' && actor !== null ? issuedActors.get(actor) : undefined
+    if (!identity || Date.now() >= identity.expiresAt) {
+      throw new CompanyLedgerServiceError('FORBIDDEN', 'A real authenticated session is required.')
+    }
+
+    const membership = await client.query<{ role: AuthorizedActor['role'] }>(
+      `SELECT membership.role
+       FROM firm_users users
+       JOIN firm_memberships membership ON membership.user_id = users.id
+       WHERE users.oidc_issuer = $1 AND users.oidc_subject = $2 AND users.id = $3
+         AND membership.firm_id = $4 AND membership.status = 'active'
+       FOR SHARE OF users, membership`,
+      [identity.issuer, identity.subject, identity.userId, identity.firmId],
+    )
+    const role = membership.rows[0]?.role
+    if (!role || !['owner', 'bookkeeper', 'client_viewer'].includes(role) || (ownerOnly && role !== 'owner')) {
+      throw new CompanyLedgerServiceError('FORBIDDEN', 'Company ledger access denied.')
+    }
+
+    const grant = await client.query<{ status: string }>(
+      `SELECT status FROM client_memberships
+       WHERE firm_id = $1 AND client_id = $2 AND user_id = $3
+       FOR SHARE`,
+      [identity.firmId, companyId, identity.userId],
+    )
+    if (grant.rows[0]?.status !== 'active') {
+      throw new CompanyLedgerServiceError('FORBIDDEN', 'An active company grant is required.')
+    }
+
+    const company = await client.query<{ archived: boolean }>(
+      'SELECT archived FROM firm_clients WHERE firm_id = $1 AND id = $2 FOR SHARE',
+      [identity.firmId, companyId],
+    )
+    if (!company.rows[0]) throw new CompanyLedgerServiceError('NOT_FOUND', 'Company unavailable.')
+    if (write && company.rows[0].archived) {
+      throw new CompanyLedgerServiceError('FORBIDDEN', 'Archived companies are read-only.')
+    }
+    if (write && role === 'client_viewer') {
+      throw new CompanyLedgerServiceError('FORBIDDEN', 'Read-only company members cannot change ledger records.')
+    }
+    return { ...identity, role }
+  }
+
+  private async audit(
+    client: pg.PoolClient,
+    actor: AuthorizedActor,
+    companyId: string,
+    recordType: 'settings' | 'period' | 'journal-entry',
+    recordId: string,
+    action: string,
+    previousVersion: number | null,
+    resultingVersion: number,
+    details: Record<string, unknown>,
+  ) {
+    await client.query(
+      `INSERT INTO company_ledger_audit
+       (id, firm_id, company_id, record_type, record_id, actor_id, action, previous_version, resulting_version, details)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`,
+      [
+        randomUUID(), actor.firmId, companyId, recordType, recordId, actor.userId, action,
+        previousVersion, resultingVersion, JSON.stringify(details),
+      ],
+    )
+  }
+
+  private async loadAccounts(client: pg.PoolClient, actor: AuthorizedActor, companyId: string, lock = false) {
+    const result = await client.query<AccountRow>(
+      `SELECT id, code, name, account_class, status, version
+       FROM company_ledger_accounts
+       WHERE firm_id = $1 AND company_id = $2
+       ORDER BY id ${lock ? 'FOR SHARE' : ''}`,
+      [actor.firmId, companyId],
+    )
+    return result.rows.map((row) => mapAccount(row, actor, companyId))
+  }
+
+  private async loadPeriod(client: pg.PoolClient, actor: AuthorizedActor, companyId: string, key: string, lock = false) {
+    const result = await client.query<PeriodRow>(
+      `SELECT period_key, period_start, period_end, status, version
+       FROM company_accounting_periods
+       WHERE firm_id = $1 AND company_id = $2 AND period_key = $3 ${lock ? 'FOR UPDATE' : ''}`,
+      [actor.firmId, companyId, key],
+    )
+    return result.rows[0] ? mapPeriod(result.rows[0], actor, companyId) : null
+  }
+
+  private async loadLines(client: pg.PoolClient, actor: AuthorizedActor, companyId: string, entryId: string) {
+    const result = await client.query<JournalLineRow>(
+      `SELECT line_id, entry_id, account_id, debit_cents, credit_cents, memo
+       FROM company_journal_lines
+       WHERE firm_id = $1 AND company_id = $2 AND entry_id = $3
+       ORDER BY line_number`,
+      [actor.firmId, companyId, entryId],
+    )
+    return result.rows.map((row) => mapLine(row, actor, companyId))
+  }
+
+  private async loadDraft(client: pg.PoolClient, actor: AuthorizedActor, companyId: string, entryId: string, lock = false) {
+    const result = await client.query<JournalRow>(
+      `SELECT id, period_key, entry_date, memo, status, version, created_at, updated_at
+       FROM company_journal_entries
+       WHERE firm_id = $1 AND company_id = $2 AND id = $3 ${lock ? 'FOR UPDATE' : 'FOR SHARE'}`,
+      [actor.firmId, companyId, entryId],
+    )
+    const row = result.rows[0]
+    if (!row || row.status === 'deleted') throw new CompanyLedgerServiceError('NOT_FOUND', 'Journal entry unavailable.')
+    return mapJournal(row, await this.loadLines(client, actor, companyId, entryId), actor, companyId)
+  }
+
+  async listAccounts(actor: CompanyLedgerActor, companyId: string): Promise<CompanyLedgerAccount[]> {
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, false)
+      return this.loadAccounts(client, identity, companyId)
+    })
+  }
+
+  async readPeriods(actor: CompanyLedgerActor, companyId: string): Promise<Array<CompanyAccountingPeriod & {
+    startDate: string
+    endDate: string
+  }>> {
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, false)
+      const result = await client.query<PeriodRow>(
+        `SELECT period_key, period_start, period_end, status, version
+         FROM company_accounting_periods
+         WHERE firm_id = $1 AND company_id = $2
+         ORDER BY period_start`,
+        [identity.firmId, companyId],
+      )
+      return result.rows.map((row) => mapPeriod(row, identity, companyId))
+    })
+  }
+
+  async provisionPeriods(
+    actor: CompanyLedgerActor,
+    companyId: string,
+    fromPeriod: string,
+    throughPeriod: string,
+  ): Promise<Array<CompanyAccountingPeriod & { startDate: string; endDate: string }>> {
+    const keys = periodRange(fromPeriod, throughPeriod)
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, true)
+      const settingsInsert = await client.query(
+        `INSERT INTO company_ledger_settings (firm_id, company_id, created_by, updated_by)
+         VALUES ($1,$2,$3,$3) ON CONFLICT (firm_id, company_id) DO NOTHING
+         RETURNING version`,
+        [identity.firmId, companyId, identity.userId],
+      )
+      if (settingsInsert.rowCount) {
+        await this.audit(client, identity, companyId, 'settings', companyId, 'settings.create', null, 1, {
+          currency: 'USD',
+          accountingBasis: 'accrual',
+          fiscalYearStartMonth: 1,
+        })
+      }
+      await client.query(
+        'SELECT version FROM company_ledger_settings WHERE firm_id = $1 AND company_id = $2 FOR UPDATE',
+        [identity.firmId, companyId],
+      )
+
+      const provisioned: Array<CompanyAccountingPeriod & { startDate: string; endDate: string }> = []
+      for (const key of keys) {
+        const parts = periodParts(key)
+        const inserted = await client.query(
+          `INSERT INTO company_accounting_periods
+           (firm_id, company_id, period_key, period_start, period_end, updated_by)
+           VALUES ($1,$2,$3,$4,$5,$6)
+           ON CONFLICT (firm_id, company_id, period_key) DO NOTHING
+           RETURNING version`,
+          [identity.firmId, companyId, key, parts.start, parts.end, identity.userId],
+        )
+        if (inserted.rowCount) {
+          await this.audit(client, identity, companyId, 'period', key, 'period.create', null, 1, {
+            periodStart: parts.start,
+            periodEnd: parts.end,
+          })
+        }
+        const current = await this.loadPeriod(client, identity, companyId, key, true)
+        if (!current) throw new CompanyLedgerServiceError('CONFLICT', 'Accounting period provisioning did not persist.')
+        provisioned.push(current)
+      }
+      return provisioned
+    })
+  }
+
+  async setFiscalYearStartMonth(
+    actor: CompanyLedgerActor,
+    companyId: string,
+    month: number,
+    expectedVersion: number,
+  ): Promise<{ month: number; version: number }> {
+    if (!Number.isInteger(month) || month < 1 || month > 12 || !parseVersion(expectedVersion)) {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid fiscal calendar update.')
+    }
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, true, true)
+      const current = await client.query<{ version: number; fiscal_year_start_month: number }>(
+        `SELECT version, fiscal_year_start_month FROM company_ledger_settings
+         WHERE firm_id = $1 AND company_id = $2 FOR UPDATE`,
+        [identity.firmId, companyId],
+      )
+      const row = current.rows[0]
+      if (!row) throw new CompanyLedgerServiceError('NOT_FOUND', 'Company ledger settings are not initialized.')
+      if (row.version !== expectedVersion) throw new CompanyLedgerServiceError('CONFLICT', 'Ledger settings changed; reload and retry.')
+      const updated = await client.query<{ version: number }>(
+        `UPDATE company_ledger_settings
+         SET fiscal_year_start_month = $3, updated_by = $4, version = version + 1
+         WHERE firm_id = $1 AND company_id = $2 AND version = $5
+         RETURNING version`,
+        [identity.firmId, companyId, month, identity.userId, expectedVersion],
+      )
+      if (!updated.rowCount) throw new CompanyLedgerServiceError('CONFLICT', 'Ledger settings changed; reload and retry.')
+      const version = updated.rows[0].version
+      await this.audit(client, identity, companyId, 'settings', companyId, 'settings.update', expectedVersion, version, {
+        previousFiscalYearStartMonth: row.fiscal_year_start_month,
+        fiscalYearStartMonth: month,
+      })
+      return { month, version }
+    })
+  }
+
+  private async validateDraft(
+    client: pg.PoolClient,
+    actor: AuthorizedActor,
+    companyId: string,
+    input: { id: string; date: string; memo: string; lines: JournalLineInput[]; createdAt: string; updatedAt: string },
+    lockRows: boolean,
+  ): Promise<CompanyJournalDraftResult> {
+    if (typeof input.memo !== 'string' || !input.memo.trim() || input.memo.length > 2000) {
+      throw new CompanyLedgerServiceError('INVALID', 'A journal memo is required and must be at most 2,000 characters.')
+    }
+    if (!isValidIsoDate(input.date)) {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid journal date.')
+    }
+    validateLines(input.lines)
+    const periodKey = input.date.slice(0, 7)
+    const period = await this.loadPeriod(client, actor, companyId, periodKey, lockRows)
+    if (!period || period.status !== 'open') {
+      return { ok: false, code: 'CONFLICT', message: 'An open accounting period is required for this journal.' }
+    }
+    const accounts = await this.loadAccounts(client, actor, companyId, lockRows)
+    const entry: CompanyJournalEntry = {
+      firmId: actor.firmId,
+      companyId,
+      id: input.id,
+      periodKey,
+      date: input.date,
+      memo: input.memo.trim(),
+      status: 'draft',
+      version: 1,
+      createdAt: input.createdAt,
+      updatedAt: input.updatedAt,
+      lines: input.lines.map((line) => ({
+        firmId: actor.firmId,
+        companyId,
+        id: randomUUID(),
+        entryId: input.id,
+        accountId: line.accountId,
+        debitCents: line.debitCents,
+        creditCents: line.creditCents,
+        memo: line.memo?.trim() ?? '',
+      })),
+    }
+    const snapshot: CompanyLedgerSnapshot = {
+      firmId: actor.firmId,
+      companyId,
+      accounts,
+      periods: [period],
+      entries: [],
+      transactionReferences: [],
+    }
+    return validateCompanyJournalDraft(entry, snapshot)
+  }
+
+  async createJournalDraft(
+    actor: CompanyLedgerActor,
+    companyId: string,
+    input: CreateJournalDraftInput,
+  ): Promise<CompanyJournalEntry> {
+    assertUuid(companyId, 'company ID')
+    if (!plainObject(input) || !parseVersion(input.expectedPeriodVersion)
+      || typeof input.date !== 'string' || typeof input.memo !== 'string') {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid journal draft request.')
+    }
+    if (!isValidIsoDate(input.date)) {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid journal date.')
+    }
+    const id = randomUUID()
+    const now = this.now().toISOString()
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, true)
+      const period = await this.loadPeriod(client, identity, companyId, input.date.slice(0, 7), true)
+      if (!period || period.status !== 'open' || period.version !== input.expectedPeriodVersion) {
+        throw new CompanyLedgerServiceError('CONFLICT', 'The accounting period is missing, closed, or has changed.')
+      }
+      const validation = await this.validateDraft(client, identity, companyId, {
+        id,
+        date: input.date,
+        memo: input.memo,
+        lines: input.lines,
+        createdAt: now,
+        updatedAt: now,
+      }, true)
+      if (!validation.ok) {
+        throw new CompanyLedgerServiceError(validation.code, validation.message)
+      }
+      await client.query(
+        `INSERT INTO company_journal_entries
+         (firm_id, company_id, id, period_key, entry_date, memo, entry_kind, created_by, updated_by)
+         VALUES ($1,$2,$3,$4,$5,$6,'manual',$7,$7)`,
+        [identity.firmId, companyId, id, input.date.slice(0, 7), input.date, input.memo.trim(), identity.userId],
+      )
+      const entry = await this.replaceLines(client, identity, companyId, id, input.lines)
+      await this.audit(client, identity, companyId, 'journal-entry', id, 'journal.draft', null, 1, {
+        date: input.date,
+        memo: input.memo.trim(),
+        lines: entry,
+      })
+      return this.loadDraft(client, identity, companyId, id)
+    })
+  }
+
+  private async replaceLines(
+    client: pg.PoolClient,
+    actor: AuthorizedActor,
+    companyId: string,
+    entryId: string,
+    input: JournalLineInput[],
+  ) {
+    const entries = input.map((line) => ({
+      id: randomUUID(),
+      accountId: line.accountId,
+      debitCents: line.debitCents,
+      creditCents: line.creditCents,
+      memo: line.memo?.trim() ?? '',
+    }))
+    for (let index = 0; index < entries.length; index += 1) {
+      const line = entries[index]
+      await client.query(
+        `INSERT INTO company_journal_lines
+         (firm_id, company_id, entry_id, line_id, line_number, account_id, debit_cents, credit_cents, memo)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [actor.firmId, companyId, entryId, line.id, index + 1, line.accountId, line.debitCents, line.creditCents, line.memo],
+      )
+    }
+    return entries
+  }
+
+  async editJournalDraft(
+    actor: CompanyLedgerActor,
+    companyId: string,
+    entryId: string,
+    input: EditJournalDraftInput,
+  ): Promise<CompanyJournalEntry> {
+    assertUuid(companyId, 'company ID')
+    assertUuid(entryId, 'journal ID')
+    if (!plainObject(input) || !parseVersion(input.expectedVersion) || typeof input.memo !== 'string') {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid journal draft update.')
+    }
+    const now = this.now().toISOString()
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, true)
+      const current = await this.loadDraft(client, identity, companyId, entryId, true)
+      if (current.status !== 'draft') throw new CompanyLedgerServiceError('CONFLICT', 'Only a draft journal can be edited.')
+      if (current.version !== input.expectedVersion) throw new CompanyLedgerServiceError('CONFLICT', 'Journal changed; reload and retry.')
+      const validation = await this.validateDraft(client, identity, companyId, {
+        id: entryId,
+        date: current.date,
+        memo: input.memo,
+        lines: input.lines,
+        createdAt: current.createdAt,
+        updatedAt: now,
+      }, true)
+      if (!validation.ok) throw new CompanyLedgerServiceError(validation.code, validation.message)
+
+      const updated = await client.query(
+        `UPDATE company_journal_entries
+         SET memo = $4, updated_by = $5, version = version + 1
+         WHERE firm_id = $1 AND company_id = $2 AND id = $3 AND version = $6 AND status = 'draft'`,
+        [identity.firmId, companyId, entryId, input.memo.trim(), identity.userId, input.expectedVersion],
+      )
+      if (!updated.rowCount) throw new CompanyLedgerServiceError('CONFLICT', 'Journal changed; reload and retry.')
+      await client.query(
+        'DELETE FROM company_journal_lines WHERE firm_id = $1 AND company_id = $2 AND entry_id = $3',
+        [identity.firmId, companyId, entryId],
+      )
+      const lines = await this.replaceLines(client, identity, companyId, entryId, input.lines)
+      await this.audit(client, identity, companyId, 'journal-entry', entryId, 'journal.update', current.version, current.version + 1, {
+        previous: { memo: current.memo, lines: current.lines },
+        current: { memo: input.memo.trim(), lines },
+      })
+      return this.loadDraft(client, identity, companyId, entryId)
+    })
+  }
+
+  async validateJournalDraft(
+    actor: CompanyLedgerActor,
+    companyId: string,
+    entryId: string,
+  ): Promise<CompanyLedgerDraftValidation> {
+    assertUuid(companyId, 'company ID')
+    assertUuid(entryId, 'journal ID')
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, false)
+      const entry = await this.loadDraft(client, identity, companyId, entryId)
+      if (entry.status !== 'draft') {
+        return { ok: false, code: 'CONFLICT', message: 'Only a draft journal can be validated.', version: entry.version }
+      }
+      const result = await this.validateDraft(client, identity, companyId, {
+        id: entry.id,
+        date: entry.date,
+        memo: entry.memo,
+        lines: entry.lines.map((line) => ({
+          accountId: line.accountId,
+          debitCents: line.debitCents,
+          creditCents: line.creditCents,
+          memo: line.memo,
+        })),
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
+      }, false)
+      return { ...result, version: entry.version }
+    })
+  }
+
+  async softDeleteJournalDraft(
+    actor: CompanyLedgerActor,
+    companyId: string,
+    entryId: string,
+    expectedVersion: number,
+    reason: string,
+  ): Promise<{ id: string; status: 'deleted'; version: number }> {
+    assertUuid(companyId, 'company ID')
+    assertUuid(entryId, 'journal ID')
+    if (!parseVersion(expectedVersion) || typeof reason !== 'string' || !reason.trim() || reason.length > 2000) {
+      throw new CompanyLedgerServiceError('INVALID', 'A valid expected version and deletion reason are required.')
+    }
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, true)
+      const current = await this.loadDraft(client, identity, companyId, entryId, true)
+      if (current.status !== 'draft' || current.version !== expectedVersion) {
+        throw new CompanyLedgerServiceError('CONFLICT', 'Only the current draft version can be deleted.')
+      }
+      const result = await client.query(
+        `UPDATE company_journal_entries
+         SET status = 'deleted', deleted_by = $4, deleted_reason = $5,
+             updated_by = $4, version = version + 1
+         WHERE firm_id = $1 AND company_id = $2 AND id = $3
+           AND status = 'draft' AND version = $6`,
+        [identity.firmId, companyId, entryId, identity.userId, reason.trim(), expectedVersion],
+      )
+      if (!result.rowCount) throw new CompanyLedgerServiceError('CONFLICT', 'Journal changed; reload and retry.')
+      await this.audit(client, identity, companyId, 'journal-entry', entryId, 'journal.delete', expectedVersion, expectedVersion + 1, {
+        reason: reason.trim(),
+        memo: current.memo,
+        lines: current.lines,
+      })
+      return { id: entryId, status: 'deleted', version: expectedVersion + 1 }
+    })
+  }
+
+  async readJournalHistory(
+    actor: CompanyLedgerActor,
+    companyId: string,
+    options: { limit?: number; before?: JournalHistoryCursor } = {},
+  ): Promise<{ entries: CompanyJournalEntry[]; nextCursor: JournalHistoryCursor | null }> {
+    assertUuid(companyId, 'company ID')
+    if (!plainObject(options)) throw new CompanyLedgerServiceError('INVALID', 'Invalid journal history options.')
+    const limit = options.limit ?? 50
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new CompanyLedgerServiceError('INVALID', 'Journal history limit must be between 1 and 100.')
+    }
+    if (options.before !== undefined && (!plainObject(options.before)
+      || typeof options.before.date !== 'string'
+      || !isValidIsoDate(options.before.date)
+      || typeof options.before.id !== 'string'
+      || !uuid.test(options.before.id))) {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid journal history cursor.')
+    }
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, false)
+      const cursor = options.before
+      const result = await client.query<JournalRow>(
+        `SELECT id, period_key, entry_date, memo, status, version, created_at, updated_at
+         FROM company_journal_entries
+         WHERE firm_id = $1 AND company_id = $2 AND status IN ('draft','posted')
+           AND ($3::date IS NULL OR (entry_date, id) < ($3::date, $4::uuid))
+         ORDER BY entry_date DESC, id DESC
+         LIMIT $5`,
+        [identity.firmId, companyId, cursor?.date ?? null, cursor?.id ?? null, limit + 1],
+      )
+      const hasMore = result.rows.length > limit
+      const rows = result.rows.slice(0, limit)
+      const ids = rows.map((row) => row.id)
+      const lineRows = ids.length
+        ? await client.query<JournalLineRow>(
+          `SELECT line_id, entry_id, account_id, debit_cents, credit_cents, memo
+           FROM company_journal_lines
+           WHERE firm_id = $1 AND company_id = $2 AND entry_id = ANY($3::uuid[])
+           ORDER BY entry_id, line_number`,
+          [identity.firmId, companyId, ids],
+        )
+        : { rows: [] as JournalLineRow[] }
+      const linesByEntry = new Map<string, CompanyJournalLine[]>()
+      for (const row of lineRows.rows) {
+        const lines = linesByEntry.get(row.entry_id) ?? []
+        lines.push(mapLine(row, identity, companyId))
+        linesByEntry.set(row.entry_id, lines)
+      }
+      const entries = rows.map((row) => mapJournal(row, linesByEntry.get(row.id) ?? [], identity, companyId))
+      const last = entries.at(-1)
+      return {
+        entries,
+        nextCursor: hasMore && last ? { date: last.date, id: last.id } : null,
+      }
+    })
+  }
+}
+
+export type CompanyLedgerDraftValidation = CompanyJournalDraftResult & { version: number }

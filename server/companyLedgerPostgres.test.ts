@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import { afterEach, describe, expect, it } from 'vitest'
-import { runMigrations } from './migrations.js'
+import { migrations, runMigrations } from './migrations.js'
 import { createIsolatedSchema, decideFromEnvironment, type IsolatedSchema } from './testDatabase.js'
 
 const database = decideFromEnvironment()
@@ -23,7 +23,7 @@ async function setup() {
   if (!database.ok) throw new Error('A safe PostgreSQL test database is required.')
   const schema = await createIsolatedSchema(database.url)
   const pool = new pg.Pool({ connectionString: schema.url, max: 8 })
-  await runMigrations(pool)
+  await runMigrations(pool, migrations.slice(0, 9))
 
   const firmId = randomUUID()
   const otherFirmId = randomUUID()

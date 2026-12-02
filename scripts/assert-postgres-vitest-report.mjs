@@ -135,8 +135,9 @@ const migrationTests = [
   'rolls back successful diagnostic migration execution without creating tables',
   'detects an altered checksum for an already-applied migration without changing the schema',
   'detects an altered checksum for migration 002 without changing its schema',
-  'applies migration 008 to a populated 001–007 schema without changing existing records or checksums',
-  'applies migration 009 to an existing 001–008 schema without changing prior migration checksums',
+  'applies migrations 008–010 to a populated 001–007 schema without changing existing records or checksums',
+  'applies migrations 009 and 010 to an existing 001–008 schema without changing prior migration checksums',
+  'locks posting with a validated database constraint while preserving prior migration checksums',
   'rolls back migration 009 on a conflicting pre-existing relation without changing migrations 001–008',
   'rolls back migration 008 on a conflicting pre-existing relation without recording or changing migrations 001–007',
   'serializes concurrent migration processes using the database advisory lock',
@@ -192,6 +193,31 @@ if (companyLedgerAssertions.length !== requiredCompanyLedgerTitles.length
   || companyLedgerAssertions.some((test) => test.status !== 'passed')
   || requiredCompanyLedgerTitles.some((title) => !companyLedgerAssertions.some((test) => test.title === title && test.status === 'passed'))) {
   console.error('Required company-ledger PostgreSQL coverage did not fully pass.')
+  process.exit(1)
+}
+
+const companyLedgerServiceSuite = testResults.find((result) =>
+  typeof result?.name === 'string' && result.name.includes('companyLedgerService.test.ts'))
+if (!companyLedgerServiceSuite) {
+  console.error('Required company-ledger service PostgreSQL suite was not executed.')
+  process.exit(1)
+}
+const companyLedgerServiceAssertions = companyLedgerServiceSuite.assertionResults ?? []
+const requiredCompanyLedgerServiceTitles = [
+  'rejects missing, bypass-only, and expired authentication sessions',
+  'rejects invalid journal dates and impossible history cursors before database access',
+  'grants read-only access without write permission',
+  'provisions calendar months idempotently and audits configurable fiscal-year settings',
+  'creates, validates, edits, paginates, and soft-deletes drafts with audit and optimistic versions',
+  'rejects unbalanced, invalid, stale-period, and cross-company draft commands',
+  'rejects revoked company grants and serializes concurrent edits',
+  'blocks posting through the application database role and prevents that role dropping the lockout',
+]
+if (companyLedgerServiceAssertions.length !== requiredCompanyLedgerServiceTitles.length
+  || companyLedgerServiceAssertions.some((test) => test.status !== 'passed')
+  || requiredCompanyLedgerServiceTitles.some((title) =>
+    !companyLedgerServiceAssertions.some((test) => test.title === title && test.status === 'passed'))) {
+  console.error('Required company-ledger service PostgreSQL coverage did not fully pass.')
   process.exit(1)
 }
 
