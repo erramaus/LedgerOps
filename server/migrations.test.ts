@@ -200,7 +200,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     const second = database.connect()
 
     const results = await Promise.all([runMigrations(first), runMigrations(second)])
-    expect(results.flat().sort()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+    expect(results.flat().sort((left, right) => left - right)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
     await expect(assertMigrationsCurrent(first)).resolves.toBeUndefined()
   })
 

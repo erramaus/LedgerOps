@@ -72,20 +72,30 @@ async function setup() {
      VALUES($1,$2,$3,'active'),($1,$2,$4,'active'),($1,$2,$5,'active')`,
       [firmId, companyId, ownerId, bookkeeperId, viewerId],
     )
-    await admin.query(
-      `INSERT INTO company_ledger_accounts
-     (firm_id,company_id,id,code,name,account_class,created_by,updated_by)
-     VALUES($1,$2,$3,'1000','Fictional Cash','asset',$4,$4),
-           ($1,$2,$5,'3000','Fictional Equity','equity',$4,$4)`,
-      [firmId, companyId, debitAccountId, ownerId, creditAccountId],
-    )
-    for (const id of [debitAccountId, creditAccountId]) {
-      await admin.query(
-        `INSERT INTO company_ledger_audit
+    const seed = await admin.connect()
+    try {
+      await seed.query('BEGIN')
+      await seed.query(
+        `INSERT INTO company_ledger_accounts
+       (firm_id,company_id,id,code,name,account_class,created_by,updated_by)
+       VALUES($1,$2,$3,'1000','Fictional Cash','asset',$4,$4),
+             ($1,$2,$5,'3000','Fictional Equity','equity',$4,$4)`,
+        [firmId, companyId, debitAccountId, ownerId, creditAccountId],
+      )
+      for (const id of [debitAccountId, creditAccountId]) {
+        await seed.query(
+          `INSERT INTO company_ledger_audit
        (id,firm_id,company_id,record_type,record_id,actor_id,action,previous_version,resulting_version)
        VALUES($1,$2,$3,'account',$4,$5,'account.create',NULL,1)`,
-        [randomUUID(), firmId, companyId, id, ownerId],
-      )
+          [randomUUID(), firmId, companyId, id, ownerId],
+        )
+      }
+      await seed.query('COMMIT')
+    } catch (error) {
+      await seed.query('ROLLBACK')
+      throw error
+    } finally {
+      seed.release()
     }
 
     role = `ledgerops_app_${randomBytes(6).toString('hex')}`
