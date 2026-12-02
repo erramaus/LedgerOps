@@ -340,7 +340,7 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger schema', () => {
     await expect(fixture.pool.query('UPDATE company_ledger_audit SET action=$2 WHERE id=$1', [auditId, 'altered']))
       .rejects.toMatchObject({ code: '55000' })
     await expect(fixture.pool.query('TRUNCATE company_ledger_audit')).rejects.toMatchObject({ code: '55000' })
-    await expect(fixture.pool.query('TRUNCATE company_ledger_accounts')).rejects.toMatchObject({ code: '55000' })
+    await expect(fixture.pool.query('TRUNCATE company_ledger_settings')).rejects.toMatchObject({ code: '55000' })
   })
 
   it('blocks period close while drafts remain and requires reasons and owner approval to reopen', async () => {
