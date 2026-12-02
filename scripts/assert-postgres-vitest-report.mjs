@@ -54,6 +54,29 @@ for (const title of requiredAuthorizedTitles) {
     process.exit(1)
   }
 }
+const companyReviewSuite = testResults.find((result) =>
+  typeof result?.name === 'string' && result.name.includes('companyReviewDecisionStore.test.ts'))
+if (!companyReviewSuite) {
+  console.error('Required authenticated company-review PostgreSQL suite was not executed.')
+  process.exit(1)
+}
+const companyReviewAssertions = companyReviewSuite.assertionResults ?? []
+const requiredCompanyReviewTitles = [
+  'requires an opaque server-session actor and active firm and company membership',
+  'rejects cross-company and cross-firm scope substitution',
+  'allows authorized archived reads but denies all archived-company writes',
+  'persists versioned decision and complete immutable company-scoped audit',
+  'allows exactly one concurrent update and rejects duplicate stale operations',
+  'rolls back decision changes when audit insertion fails',
+  'rejects stale evidence, invalid decisions and invalid versions without writes',
+  'holds firm, company grant and archive locks through commit, and checks prior revocations',
+]
+if (companyReviewAssertions.length !== requiredCompanyReviewTitles.length
+  || companyReviewAssertions.some((test) => test.status !== 'passed')
+  || requiredCompanyReviewTitles.some((title) => !companyReviewAssertions.some((test) => test.title === title && test.status === 'passed'))) {
+  console.error('Required authenticated company-review PostgreSQL coverage did not fully pass.')
+  process.exit(1)
+}
 const passed = (ancestor, title) => assertions.some((test) =>
   test.status === 'passed'
   && test.ancestorTitles?.includes('storage contract: postgres')
@@ -112,6 +135,8 @@ const migrationTests = [
   'rolls back successful diagnostic migration execution without creating tables',
   'detects an altered checksum for an already-applied migration without changing the schema',
   'detects an altered checksum for migration 002 without changing its schema',
+  'applies migration 008 to a populated 001–007 schema without changing existing records or checksums',
+  'rolls back migration 008 on a conflicting pre-existing relation without recording or changing migrations 001–007',
   'serializes concurrent migration processes using the database advisory lock',
   'adopts compatible legacy tables and preserves records',
   'rejects an incompatible existing table without altering it or recording the baseline',

@@ -65,3 +65,8 @@ Step 4B adds a separate fictional review-decision adapter fixture and a
 narrower proposed storage contract; see
 [authorized review storage](./AUTHORIZED_REVIEW_STORAGE.md). It does not
 provide real authentication or change the desktop service.
+
+Step 4D adds a disconnected authenticated PostgreSQL review-decision adapter
+and migration 008. It uses server-session owner identity plus locked firm and
+company membership checks, but has no route integration or trusted source
+evidence importer yet. It does not enable desktop/offline access.

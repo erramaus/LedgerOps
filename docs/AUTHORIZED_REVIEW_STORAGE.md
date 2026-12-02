@@ -42,18 +42,43 @@ operation ID: a caller submitting a new version cannot be deduplicated as the
 same logical operation. No general retry/idempotency guarantee is claimed.
 CI or local results must be reported separately from this design.
 
-Bind actor to a verified session and authorize within each database transaction.
-Lock the active firm/company membership, grant, archive state and finding row
-in a consistent order, and recheck permission, expected version and
-authoritative evidence. Prevent concurrent permission revocation, archiving,
-source changes and writes from racing the transaction. Atomically update the
-finding and insert an immutable audit record with scoped ownership, actor,
-previous/new versions, fingerprint, reason and timestamp; roll back both on any
-failure. Enforce uniqueness and integrity in the schema and test actual
-concurrent transactions, rollback, access denial and lock behavior against
-disposable PostgreSQL. The existing PostgreSQL review store does not yet
-provide this combined company-authorization contract; do not assume it does.
-Do not weaken the existing firm-request membership locks.
+## Step 4D authenticated PostgreSQL adapter
+
+`server/companyReviewDecisionStore.ts` adds a disconnected PostgreSQL adapter
+using `firm_users`, `firm_memberships`, `client_memberships` and `firm_clients`.
+`authenticatedReviewActorFromSession()` accepts only a live session with a
+server-issued `ownerIdentity`; it returns an opaque process-local token, not
+renderer-provided user or firm identifiers. Each adapter transaction resolves
+the OIDC issuer/subject and bound owner IDs against PostgreSQL, requires active
+owner membership and active explicit client membership, and locks those
+membership and company rows `FOR SHARE`. Writes reject archived companies and
+lock the company finding row `FOR UPDATE`; evidence and version validation,
+decision update and audit insert share the transaction. Existing membership
+revocation and archive updates therefore wait for an in-flight authorized
+operation, or are observed and denied if they commit first.
+
+Migration 008 adds separate `firm_review_decisions` and
+`firm_review_decision_audit` tables. Migrations 001–007 are unchanged; the
+legacy global `review_decisions` store and routes are untouched. Audit entries
+have firm/company/finding ownership, actor membership, version/evidence/state
+details, unique record-version enforcement, and update/delete/truncate guards.
+The Step 4C fixture remains separate from this adapter.
+
+This is not yet a production accounting workflow. No API route constructs or
+calls the adapter, and there is no trusted server-side finding importer. The
+decision row must be provisioned from authoritative company-owned review
+evidence by a future server-side integration; this adapter compares the
+submitted expected fingerprint with the fingerprint stored on that row but
+cannot itself recompute source evidence. Do not populate those rows from
+renderer input or claim source-evidence freshness until that integration is
+designed and tested. Session-to-actor derivation must be invoked only after
+the existing real-session/CSRF middleware; dev bypass has no owner binding and
+QuickBooks routes remain separate.
+
+PostgreSQL integration coverage is included in the required PostgreSQL CI
+workflow and its no-skips gate. Local tests require an explicitly configured
+loopback disposable database. Do not run these migrations against production
+as part of this step.
 
 ## Encrypted SQLite adapter requirements
 

@@ -44,7 +44,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     const database = await openIsolatedDatabase()
     const pool = database.connect()
 
-    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     expect(await runMigrations(pool)).toEqual([])
     await expect(assertMigrationsCurrent(pool)).resolves.toBeUndefined()
     expect(await database.schema.ownTables()).toEqual([
@@ -69,6 +69,8 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
       'firm_request_documents',
       'firm_request_message_documents',
       'firm_request_messages',
+      'firm_review_decision_audit',
+      'firm_review_decisions',
       'firm_users',
       'firms',
       'ledgerops_schema_migrations',
@@ -104,7 +106,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     expect(result.rows).toHaveLength(1)
     expect(result.rows[0].definition).toContain('BEFORE DELETE OR UPDATE')
     expect(result.rows[0].trigger_type).toBe(27)
-    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
   })
 
   it.each([
@@ -191,7 +193,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     const second = database.connect()
 
     const results = await Promise.all([runMigrations(first), runMigrations(second)])
-    expect(results.flat().sort()).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(results.flat().sort()).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     await expect(assertMigrationsCurrent(first)).resolves.toBeUndefined()
   })
 
@@ -204,10 +206,58 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
        VALUES ('legacy-entry', 'legacy-client', 'posted', 4, '2026-01-02T00:00:00Z', '{"id":"legacy-entry","version":4}')`,
     )
 
-    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5, 6, 7])
+    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     const adopted = await pool.query('SELECT id, version, data FROM demo_entries WHERE id = $1', ['legacy-entry'])
     expect(adopted.rows[0]).toMatchObject({ id: 'legacy-entry', version: 4, data: { id: 'legacy-entry', version: 4 } })
     await expect(assertMigrationsCurrent(pool)).resolves.toBeUndefined()
+  })
+
+  it('applies migration 008 to a populated 001–007 schema without changing existing records or checksums', async () => {
+    const database = await openIsolatedDatabase()
+    const pool = database.connect()
+    expect(await runMigrations(pool, migrations.slice(0, 7))).toEqual([1, 2, 3, 4, 5, 6, 7])
+    const firmId = 'c110c2ae-e411-48ad-bbc5-8e95106f8787'
+    const userId = 'a6f7b672-34d5-4c0c-8a7b-9ea1f4790f4e'
+    const companyId = '80aa24dd-e495-4919-8ef2-a55946f53a1a'
+    await pool.query('INSERT INTO firms(id,name,account_type) VALUES($1,$2,$3)', [firmId, 'Fictional legacy firm', 'bookkeeper'])
+    await pool.query('INSERT INTO firm_users(id,oidc_issuer,oidc_subject) VALUES($1,$2,$3)', [userId, 'https://issuer.example', 'migration-008-fixture'])
+    await pool.query("INSERT INTO firm_memberships(firm_id,user_id,role,status) VALUES($1,$2,'owner','active')", [firmId, userId])
+    await pool.query('INSERT INTO firm_clients(id,firm_id,name) VALUES($1,$2,$3)', [companyId, firmId, 'Fictional legacy company'])
+    await pool.query("INSERT INTO client_memberships(firm_id,client_id,user_id,status) VALUES($1,$2,$3,'active')", [firmId, companyId, userId])
+    await pool.query(
+      `INSERT INTO review_decisions
+       (id,source,client_id,finding_id,fingerprint,finding_type,issue,description,priority,status,reason,created_at,version)
+       VALUES($1,'demo','abc-plumbing','migration-008-existing','legacy-fingerprint','other','Existing note','Fictional pre-existing decision','Low','reviewing',NULL,now(),1)`,
+      ['f55a8e1c-6e8d-4c01-967a-d919b17e95d8'],
+    )
+    const beforeRows = await pool.query('SELECT * FROM review_decisions ORDER BY id')
+    const beforeFirm = await pool.query('SELECT * FROM firms WHERE id=$1', [firmId])
+    const beforeMemberships = await pool.query('SELECT * FROM firm_memberships WHERE firm_id=$1', [firmId])
+    const beforeChecksums = await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations ORDER BY version')
+
+    expect(await runMigrations(pool)).toEqual([8])
+    expect((await pool.query('SELECT * FROM review_decisions ORDER BY id')).rows).toEqual(beforeRows.rows)
+    expect((await pool.query('SELECT * FROM firms WHERE id=$1', [firmId])).rows).toEqual(beforeFirm.rows)
+    expect((await pool.query('SELECT * FROM firm_memberships WHERE firm_id=$1', [firmId])).rows).toEqual(beforeMemberships.rows)
+    expect((await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations WHERE version<=7 ORDER BY version')).rows).toEqual(beforeChecksums.rows)
+    expect(await database.schema.ownTables()).toContain('firm_review_decisions')
+    expect(await database.schema.ownTables()).toContain('firm_review_decision_audit')
+    expect((await pool.query('SELECT count(*)::int AS count FROM firm_review_decisions')).rows[0].count).toBe(0)
+    await expect(assertMigrationsCurrent(pool)).resolves.toBeUndefined()
+  })
+
+  it('rolls back migration 008 on a conflicting pre-existing relation without recording or changing migrations 001–007', async () => {
+    const database = await openIsolatedDatabase()
+    const pool = database.connect()
+    expect(await runMigrations(pool, migrations.slice(0, 7))).toEqual([1, 2, 3, 4, 5, 6, 7])
+    await pool.query('CREATE TABLE firm_review_decisions (keep_me text NOT NULL)')
+    await pool.query("INSERT INTO firm_review_decisions VALUES ('fictional pre-existing relation')")
+    const beforeChecksums = await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations ORDER BY version')
+
+    await expect(runMigrations(pool)).rejects.toThrow()
+    expect((await pool.query('SELECT * FROM firm_review_decisions')).rows).toEqual([{ keep_me: 'fictional pre-existing relation' }])
+    expect((await pool.query("SELECT to_regclass('firm_review_decision_audit') AS relation")).rows[0].relation).toBeNull()
+    expect((await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations ORDER BY version')).rows).toEqual(beforeChecksums.rows)
   })
 
   it('rejects an incompatible existing table without altering it or recording the baseline', async () => {
