@@ -212,6 +212,10 @@ const requiredCompanyLedgerServiceTitles = [
   'creates, validates, edits, paginates, and soft-deletes drafts with audit and optimistic versions',
   'rejects unbalanced, invalid, stale-period, and cross-company draft commands',
   'rejects revoked company grants and serializes concurrent edits',
+  'forces direct SQL through signed, company-scoped RLS and rechecks revocation',
+  'allows a signed owner direct SQL write only when it includes the required audit row',
+  'enforces viewer write denial and binds row/audit actors to the signed identity',
+  'prevents bookkeepers from changing owner-only ledger settings through direct SQL',
   'blocks posting through the application database role and prevents that role dropping the lockout',
 ]
 if (companyLedgerServiceAssertions.length !== requiredCompanyLedgerServiceTitles.length
