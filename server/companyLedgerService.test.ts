@@ -6,6 +6,7 @@ import {
   CompanyLedgerServiceError,
   PostgresCompanyLedgerService,
 } from './companyLedgerService.js'
+import { assertCompanyLedgerRuntimeRole } from './companyLedgerDatabase.js'
 import { runMigrations } from './migrations.js'
 import { createIsolatedSchema, decideFromEnvironment, type IsolatedSchema } from './testDatabase.js'
 
@@ -107,13 +108,13 @@ async function setup() {
       `GRANT SELECT ON firms, firm_users, firm_memberships, firm_clients, client_memberships
      TO ${pg.escapeIdentifier(role)}`,
     )
-    await admin.query(
-      `GRANT SELECT, INSERT, UPDATE, DELETE ON
-       company_ledger_settings, company_ledger_accounts, company_accounting_periods,
-       company_journal_entries, company_journal_lines, company_transaction_references,
-       company_ledger_audit
-     TO ${pg.escapeIdentifier(role)}`,
-    )
+    await admin.query(`GRANT SELECT, INSERT, UPDATE ON company_ledger_settings TO ${pg.escapeIdentifier(role)}`)
+    await admin.query(`GRANT SELECT ON company_ledger_accounts TO ${pg.escapeIdentifier(role)}`)
+    await admin.query(`GRANT SELECT, INSERT ON company_accounting_periods TO ${pg.escapeIdentifier(role)}`)
+    await admin.query(`GRANT SELECT, INSERT, UPDATE ON company_journal_entries TO ${pg.escapeIdentifier(role)}`)
+    await admin.query(`GRANT SELECT, INSERT, DELETE ON company_journal_lines TO ${pg.escapeIdentifier(role)}`)
+    await admin.query(`GRANT SELECT ON company_transaction_references TO ${pg.escapeIdentifier(role)}`)
+    await admin.query(`GRANT SELECT, INSERT ON company_ledger_audit TO ${pg.escapeIdentifier(role)}`)
 
     const appUrl = new URL(schema.url)
     appUrl.username = role
@@ -328,6 +329,13 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
   it('rejects unbalanced, invalid, stale-period, and cross-company draft commands', async () => {
     const fixture = await setup()
     const owner = fixture.actorFor(fixture.ownerId, fixture.ownerSubject)
+    const ungrantedCompanyId = randomUUID()
+    await fixture.admin.query(
+      'INSERT INTO firm_clients(id,firm_id,name) VALUES($1,$2,$3)',
+      [ungrantedCompanyId, fixture.firmId, 'Fictional ungranted company'],
+    )
+    await expect(fixture.service.listAccounts(owner, ungrantedCompanyId))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' })
     await fixture.service.provisionPeriods(owner, fixture.companyId, '2025-01', '2025-01')
     await expect(fixture.service.createJournalDraft(owner, fixture.companyId, {
       date: '2025-01-15',
@@ -388,6 +396,12 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
   it('blocks posting through the application database role and prevents that role dropping the lockout', async () => {
     const fixture = await setup()
     const owner = fixture.actorFor(fixture.ownerId, fixture.ownerSubject)
+    const roleClient = await fixture.app.connect()
+    try {
+      await expect(assertCompanyLedgerRuntimeRole(roleClient)).resolves.toBeUndefined()
+    } finally {
+      roleClient.release()
+    }
     await expect(fixture.app.query(
       `UPDATE client_memberships SET status='revoked'
        WHERE firm_id=$1 AND client_id=$2 AND user_id=$3`,
@@ -409,6 +423,27 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
     await expect(fixture.app.query(
       'ALTER TABLE company_journal_entries DROP CONSTRAINT company_journal_posting_disabled',
     )).rejects.toMatchObject({ code: '42501' })
+    await expect(fixture.app.query(
+      'ALTER FUNCTION ledgerops_company_ledger_actor_guard() SECURITY INVOKER',
+    )).rejects.toMatchObject({ code: '42501' })
+    await expect(fixture.app.query(
+      'INSERT INTO firm_memberships(firm_id,user_id,role,status) VALUES($1,$2,$3,$4)',
+      [fixture.firmId, randomUUID(), 'owner', 'active'],
+    )).rejects.toMatchObject({ code: '42501' })
+    const unauditedWrite = await fixture.app.connect()
+    try {
+      await unauditedWrite.query('BEGIN')
+      await unauditedWrite.query(
+        `INSERT INTO company_accounting_periods
+         (firm_id,company_id,period_key,period_start,period_end,updated_by)
+         VALUES($1,$2,'2026-03','2026-03-01','2026-03-31',$3)`,
+        [fixture.firmId, fixture.companyId, fixture.ownerId],
+      )
+      await expect(unauditedWrite.query('COMMIT')).rejects.toMatchObject({ code: '23514' })
+      await unauditedWrite.query('ROLLBACK')
+    } finally {
+      unauditedWrite.release()
+    }
     await expect(fixture.service.readJournalHistory(owner, fixture.companyId))
       .resolves.toMatchObject({ entries: [{ id: draft.id, status: 'draft' }] })
   })

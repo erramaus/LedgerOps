@@ -1,17 +1,18 @@
-# Company Ledger Service Foundation (Phase 13, Step 4M)
+# Company Ledger Service Foundation (Phase 13, Step 4M–4O)
 
 ## Status
 
-The PostgreSQL service is isolated and is not imported by application routes.
-No ledger UI, financial posting, QuickBooks integration, or offline
-synchronization is enabled. Migration 010 adds a database constraint that
-rejects every journal entry with `status = 'posted'`; migrations 001–009 remain
-unchanged.
+The PostgreSQL service and API router are isolated and are not imported by
+application routes. No ledger UI, financial posting, QuickBooks integration,
+or offline synchronization is enabled. Migration 010 adds a database
+constraint that rejects every journal entry with `status = 'posted'`;
+migrations 001–009 remain unchanged.
 
-The PostgreSQL integration tests were added to the required PostgreSQL storage
-workflow and its report gate. PostgreSQL was unavailable locally, so the
-database integration results remain pending CI. Do not describe the new
-service or migration 010 as PostgreSQL-verified until that workflow passes.
+The PostgreSQL integration tests are part of the required PostgreSQL storage
+workflow and its no-skip report gate. Step 4N reported PostgreSQL 18 CI success
+for migrations 009–011 and the service. Step 4O's tightened runtime-role
+grants, additional direct-SQL rejection cases, and API/configuration tests
+require a new PostgreSQL 18 CI run before they can be described as verified.
 
 ## Service boundary
 
@@ -63,12 +64,17 @@ serialization while keeping application grants least-privilege.
 
 A PostgreSQL table owner, schema owner, superuser, or role-administration
 credential could remove or bypass protections. The service therefore fails
-closed when connected as such a role. Any eventual runtime credential must be
-a dedicated least-privilege role that is not a superuser, does not have
-`CREATEROLE`, and is neither owner nor member of the schema/table-owner role.
-That runtime credential setup has not been configured or verified in any
-external environment. Do not deploy or enable ledger routes until this
-separation is independently established.
+closed unless the dedicated runtime role has only the documented privileges,
+cannot mutate authorization data, and cannot alter protected objects/functions.
+The dedicated `LEDGEROPS_LEDGER_DATABASE_URL` configuration and redacted
+verification CLI are documented in
+[COMPANY_LEDGER_RUNTIME_ROLE.md](./COMPANY_LEDGER_RUNTIME_ROLE.md). No runtime
+credential is configured or verified in an external environment. The
+migrations do not implement row-level security: direct SQL using this
+server-only role can read across companies, while service operations enforce
+the authenticated actor's company grant. Do not expose the credential or
+enable ledger routes until the remaining credential-compromise boundary is
+resolved.
 
 Migration 010 will fail closed if pre-existing posted entries exist, rather
 than silently accepting a ledger that violates the lockout. No production
@@ -81,9 +87,12 @@ sanitized report allowlist and assertion gate include the new suite. Local
 unit/type checks can verify non-database behavior but cannot replace PostgreSQL
 18 CI for trigger, role, locking, audit, or constraint behavior.
 
-Before any route integration, run the required PostgreSQL workflow against
-disposable PostgreSQL 18 and resolve any failures. Separately verify that the
-intended runtime role cannot alter the lockout. Preserve the separation from
-Demo Mode and QuickBooks Sandbox. Route mounting, CSRF integration, QuickBooks
-access, financial posting, and offline synchronization require separate
-approval and review.
+The API router validates body shapes and history cursors, derives actor
+identity exclusively from the authenticated server session, rejects
+development-bypass sessions, and enforces same-origin CSRF tokens for writes.
+It is not mounted. Before route integration, run the required PostgreSQL
+workflow against disposable PostgreSQL 18, verify the intended runtime
+credential separately, and resolve direct-credential tenant isolation.
+Preserve the separation from Demo Mode and QuickBooks Sandbox. Route mounting,
+QuickBooks access, financial posting, and offline synchronization require
+separate approval and review.

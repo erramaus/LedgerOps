@@ -1,0 +1,272 @@
+import crypto from 'node:crypto'
+import express, { type Request, type RequestHandler, type Response } from 'express'
+import { isValidIsoDate } from '../shared/period.js'
+import {
+  companyLedgerActorFromSession,
+  CompanyLedgerServiceError,
+  type CompanyLedgerActor,
+  type CompanyLedgerDraftValidation,
+  type CreateJournalDraftInput,
+  type EditJournalDraftInput,
+  type JournalHistoryCursor,
+  type JournalLineInput,
+  type PostgresCompanyLedgerService,
+} from './companyLedgerService.js'
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS'])
+const bodyKeys = {
+  create: ['date', 'memo', 'expectedPeriodVersion', 'lines'],
+  edit: ['expectedVersion', 'memo', 'lines'],
+  delete: ['expectedVersion', 'reason'],
+} as const
+
+type LedgerApiLocals = Record<string, unknown>
+type LedgerOperation = (
+  request: Request,
+  response: Response<unknown, LedgerApiLocals>,
+  actor: CompanyLedgerActor,
+) => Promise<unknown>
+
+const object = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const exactKeys = (value: Record<string, unknown>, keys: readonly string[]) =>
+  Object.keys(value).length === keys.length && Object.keys(value).every((key) => keys.includes(key))
+
+const validVersion = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value < 2147483647
+
+function validLines(value: unknown): value is JournalLineInput[] {
+  return Array.isArray(value)
+    && value.length >= 2
+    && value.length <= 200
+    && value.every((line) => object(line)
+      && exactKeys(line, line.memo === undefined
+        ? ['accountId', 'debitCents', 'creditCents']
+        : ['accountId', 'debitCents', 'creditCents', 'memo'])
+      && typeof line.accountId === 'string'
+      && uuid.test(line.accountId)
+      && typeof line.debitCents === 'number'
+      && Number.isSafeInteger(line.debitCents)
+      && typeof line.creditCents === 'number'
+      && Number.isSafeInteger(line.creditCents)
+      && (line.memo === undefined || (typeof line.memo === 'string' && line.memo.length <= 1000)))
+}
+
+function validOrigin(expectedOrigin: string, origin: string | undefined) {
+  return !origin || origin === expectedOrigin
+}
+
+function equalToken(expected: unknown, supplied: string | undefined) {
+  if (typeof expected !== 'string' || typeof supplied !== 'string') return false
+  const digest = (value: string) => crypto.createHash('sha256').update(value).digest()
+  return crypto.timingSafeEqual(digest(expected), digest(supplied))
+}
+
+function sendError(response: Response, error: unknown) {
+  if (error instanceof CompanyLedgerServiceError) {
+    const status = {
+      INVALID: 400,
+      FORBIDDEN: 403,
+      NOT_FOUND: 404,
+      CONFLICT: 409,
+      UNAVAILABLE: 503,
+    }[error.code]
+    return response.status(status).json({ error: error.message, code: error.code })
+  }
+  console.error('[company ledger API] request failed; details suppressed.')
+  return response.status(500).json({ error: 'Company ledger operation failed.' })
+}
+
+export type CompanyLedgerApiService = Pick<
+  PostgresCompanyLedgerService,
+  | 'listAccounts'
+  | 'readPeriods'
+  | 'createJournalDraft'
+  | 'editJournalDraft'
+  | 'validateJournalDraft'
+  | 'softDeleteJournalDraft'
+  | 'readJournalHistory'
+>
+
+/**
+ * Creates a protected but unmounted ledger API router. Mount only after
+ * authenticating the deployment DB role and explicitly approving integration.
+ */
+export function createCompanyLedgerApiRouter(
+  service: CompanyLedgerApiService,
+  options: { appOrigin: string },
+) {
+  let appOrigin: string
+  try {
+    const origin = new URL(options.appOrigin)
+    if (origin.origin !== options.appOrigin || !['http:', 'https:'].includes(origin.protocol)) {
+      throw new Error('Invalid origin')
+    }
+    appOrigin = origin.origin
+  } catch {
+    throw new TypeError('Company ledger API requires an exact HTTP(S) application origin.')
+  }
+
+  const router = express.Router()
+  router.use((request, response, next) => {
+    try {
+      companyLedgerActorFromSession(request.session)
+      next()
+    } catch {
+      response.status(401).json({ error: 'Authentication required.' })
+    }
+  })
+  router.use((request, response, next) => {
+    if (safeMethods.has(request.method)) return next()
+    if (!validOrigin(appOrigin, request.get('origin'))
+      || !equalToken(request.session?.csrfToken, request.get('x-csrf-token'))) {
+      return response.status(403).json({ error: 'Invalid CSRF token.' })
+    }
+    next()
+  })
+
+  const endpoint = (operation: LedgerOperation): RequestHandler =>
+    async (request, response) => {
+      let actor: CompanyLedgerActor
+      try {
+        actor = companyLedgerActorFromSession(request.session)
+      } catch {
+        return response.status(401).json({ error: 'Authentication required.' })
+      }
+      try {
+        await operation(request, response, actor)
+      } catch (error) {
+        sendError(response, error)
+      }
+    }
+
+  const companyId = (request: Request, response: Response): string | null => {
+    const value = request.params.companyId
+    if (typeof value !== 'string' || !uuid.test(value)) {
+      response.status(400).json({ error: 'Invalid company ID.' })
+      return null
+    }
+    return value
+  }
+
+  const entryId = (request: Request, response: Response): string | null => {
+    const value = request.params.entryId
+    if (typeof value !== 'string' || !uuid.test(value)) {
+      response.status(400).json({ error: 'Invalid journal entry ID.' })
+      return null
+    }
+    return value
+  }
+
+  const validateResult = (result: CompanyLedgerDraftValidation, response: Response) => {
+    if (result.ok) return response.json({ valid: true, version: result.version })
+    return response.status(result.code === 'INVALID' ? 400 : 409).json({
+      valid: false,
+      code: result.code,
+      error: result.message,
+      version: result.version,
+    })
+  }
+
+  router.get('/:companyId/accounts', endpoint(async (request, response, actor) => {
+    const id = companyId(request, response)
+    if (id) response.json({ accounts: await service.listAccounts(actor, id) })
+  }))
+
+  router.get('/:companyId/periods', endpoint(async (request, response, actor) => {
+    const id = companyId(request, response)
+    if (id) response.json({ periods: await service.readPeriods(actor, id) })
+  }))
+
+  router.post('/:companyId/journal-drafts', endpoint(async (request, response, actor) => {
+    const id = companyId(request, response)
+    if (!id) return
+    const body = request.body
+    if (!object(body) || !exactKeys(body, bodyKeys.create)
+      || typeof body.date !== 'string' || !isValidIsoDate(body.date)
+      || typeof body.memo !== 'string' || body.memo.trim().length === 0 || body.memo.length > 2000
+      || !validVersion(body.expectedPeriodVersion) || !validLines(body.lines)) {
+      return response.status(400).json({ error: 'Invalid journal draft.' })
+    }
+    const input: CreateJournalDraftInput = {
+      date: body.date,
+      memo: body.memo,
+      expectedPeriodVersion: body.expectedPeriodVersion,
+      lines: body.lines,
+    }
+    response.status(201).json({ entry: await service.createJournalDraft(actor, id, input) })
+  }))
+
+  router.patch('/:companyId/journal-drafts/:entryId', endpoint(async (request, response, actor) => {
+    const id = companyId(request, response)
+    const journalId = entryId(request, response)
+    if (!id || !journalId) return
+    const body = request.body
+    if (!object(body) || !exactKeys(body, bodyKeys.edit)
+      || !validVersion(body.expectedVersion)
+      || typeof body.memo !== 'string' || body.memo.trim().length === 0 || body.memo.length > 2000
+      || !validLines(body.lines)) {
+      return response.status(400).json({ error: 'Invalid journal draft update.' })
+    }
+    const input: EditJournalDraftInput = {
+      expectedVersion: body.expectedVersion,
+      memo: body.memo,
+      lines: body.lines,
+    }
+    response.json({ entry: await service.editJournalDraft(actor, id, journalId, input) })
+  }))
+
+  router.get('/:companyId/journal-drafts/:entryId/validation', endpoint(async (request, response, actor) => {
+    const id = companyId(request, response)
+    const journalId = entryId(request, response)
+    if (!id || !journalId) return
+    validateResult(await service.validateJournalDraft(actor, id, journalId), response)
+  }))
+
+  router.delete('/:companyId/journal-drafts/:entryId', endpoint(async (request, response, actor) => {
+    const id = companyId(request, response)
+    const journalId = entryId(request, response)
+    if (!id || !journalId) return
+    const body = request.body
+    if (!object(body) || !exactKeys(body, bodyKeys.delete)
+      || !validVersion(body.expectedVersion)
+      || typeof body.reason !== 'string' || body.reason.trim().length === 0 || body.reason.length > 2000) {
+      return response.status(400).json({ error: 'A valid expected version and deletion reason are required.' })
+    }
+    response.json({
+      entry: await service.softDeleteJournalDraft(actor, id, journalId, body.expectedVersion, body.reason),
+    })
+  }))
+
+  router.get('/:companyId/journal-history', endpoint(async (request, response, actor) => {
+    const id = companyId(request, response)
+    if (!id) return
+    const query = request.query
+    const allowed = ['limit', 'beforeDate', 'beforeId']
+    if (Object.keys(query).some((key) => !allowed.includes(key))) {
+      return response.status(400).json({ error: 'Invalid journal history query.' })
+    }
+    let limit: number | undefined
+    if (query.limit !== undefined) {
+      if (typeof query.limit !== 'string' || !/^[0-9]{1,3}$/.test(query.limit)) {
+        return response.status(400).json({ error: 'Invalid journal history limit.' })
+      }
+      limit = Number(query.limit)
+    }
+    const beforeDate = query.beforeDate
+    const beforeId = query.beforeId
+    let before: JournalHistoryCursor | undefined
+    if (beforeDate !== undefined || beforeId !== undefined) {
+      if (typeof beforeDate !== 'string' || !isValidIsoDate(beforeDate)
+        || typeof beforeId !== 'string' || !uuid.test(beforeId)) {
+        return response.status(400).json({ error: 'Invalid journal history cursor.' })
+      }
+      before = { date: beforeDate, id: beforeId }
+    }
+    response.json({ history: await service.readJournalHistory(actor, id, { limit, before }) })
+  }))
+
+  return router
+}

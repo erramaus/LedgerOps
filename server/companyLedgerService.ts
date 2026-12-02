@@ -12,6 +12,7 @@ import {
 } from '../shared/companyLedger.js'
 import { isValidIsoDate } from '../shared/period.js'
 import { SESSION_ABSOLUTE_MS } from './config.js'
+import { assertCompanyLedgerRuntimeRole } from './companyLedgerDatabase.js'
 import { validateOwnerIdentity } from './ownerMembership.js'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -310,7 +311,14 @@ export class PostgresCompanyLedgerService {
     const client = await this.pool.connect()
     try {
       await client.query('BEGIN')
-      await this.assertRestrictedDatabaseRole(client)
+      try {
+        await assertCompanyLedgerRuntimeRole(client)
+      } catch {
+        throw new CompanyLedgerServiceError(
+          'UNAVAILABLE',
+          'Ledger storage requires a verified least-privilege database role and active posting lock.',
+        )
+      }
       const result = await work(client)
       await client.query('COMMIT')
       return result
@@ -323,29 +331,6 @@ export class PostgresCompanyLedgerService {
       throw dbFailure(error) ?? error
     } finally {
       client.release()
-    }
-  }
-
-  private async assertRestrictedDatabaseRole(client: pg.PoolClient) {
-    const result = await client.query<{ is_superuser: boolean; can_create_roles: boolean; can_own_schema: boolean; can_own_ledger: boolean }>(
-      `SELECT role.rolsuper AS is_superuser, role.rolcreaterole AS can_create_roles,
-        pg_has_role(current_user, namespace.nspowner, 'MEMBER') AS can_own_schema,
-        EXISTS (
-          SELECT 1 FROM pg_class relation
-          WHERE relation.relnamespace = namespace.oid
-            AND relation.relname = 'company_journal_entries'
-            AND pg_has_role(current_user, relation.relowner, 'MEMBER')
-        ) AS can_own_ledger
-       FROM pg_roles role
-       JOIN pg_namespace namespace ON namespace.nspname = current_schema()
-       WHERE role.rolname = current_user`,
-    )
-    const role = result.rows[0]
-    if (!role || role.is_superuser || role.can_create_roles || role.can_own_schema || role.can_own_ledger) {
-      throw new CompanyLedgerServiceError(
-        'UNAVAILABLE',
-        'Ledger storage requires a restricted non-owner database role; configure least-privilege credentials.',
-      )
     }
   }
 
