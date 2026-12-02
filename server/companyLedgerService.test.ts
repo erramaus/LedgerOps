@@ -512,6 +512,49 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
     }
   })
 
+  it('allows a signed owner direct SQL write only when it includes the required audit row', async () => {
+    const fixture = await setup()
+    const client = await fixture.app.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query(
+        'SELECT set_config($1,$2,true)',
+        [COMPANY_LEDGER_CONTEXT_SETTING, databaseContext(
+          fixture,
+          fixture.companyId,
+          fixture.ownerId,
+          fixture.ownerSubject,
+        )],
+      )
+      await client.query(
+        `INSERT INTO company_ledger_settings(firm_id,company_id,created_by,updated_by)
+         VALUES($1,$2,$3,$3)`,
+        [fixture.firmId, fixture.companyId, fixture.ownerId],
+      )
+      await client.query(
+        `INSERT INTO company_ledger_audit
+         (id,firm_id,company_id,record_type,record_id,actor_id,action,previous_version,resulting_version)
+         VALUES($1,$2,$3,'settings',$4,$5,'settings.create',NULL,1)`,
+        [randomUUID(), fixture.firmId, fixture.companyId, fixture.companyId, fixture.ownerId],
+      )
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
+    expect((await fixture.admin.query(
+      'SELECT fiscal_year_start_month,version FROM company_ledger_settings WHERE firm_id=$1 AND company_id=$2',
+      [fixture.firmId, fixture.companyId],
+    )).rows).toEqual([{ fiscal_year_start_month: 1, version: 1 }])
+    expect((await fixture.admin.query(
+      `SELECT action,resulting_version FROM company_ledger_audit
+       WHERE firm_id=$1 AND company_id=$2 AND record_type='settings'`,
+      [fixture.firmId, fixture.companyId],
+    )).rows).toEqual([{ action: 'settings.create', resulting_version: 1 }])
+  })
+
   it('enforces viewer write denial and binds row/audit actors to the signed identity', async () => {
     const fixture = await setup()
     const client = await fixture.app.connect()
