@@ -445,18 +445,37 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
        VALUES($1,$2,$3,'active')`,
       [fixture.firmId, otherCompanyId, fixture.ownerId],
     )
-    await fixture.admin.query(
-      `INSERT INTO company_ledger_accounts
-       (firm_id,company_id,id,code,name,account_class,created_by,updated_by)
-       VALUES($1,$2,$3,'1000','Fictional Separate Cash','asset',$4,$4)`,
-      [fixture.firmId, otherCompanyId, otherAccountId, fixture.ownerId],
-    )
-    await fixture.admin.query(
-      `INSERT INTO company_ledger_audit
-       (id,firm_id,company_id,record_type,record_id,actor_id,action,previous_version,resulting_version)
-       VALUES($1,$2,$3,'account',$4,$5,'account.create',NULL,1)`,
-      [randomUUID(), fixture.firmId, otherCompanyId, otherAccountId, fixture.ownerId],
-    )
+    const otherSeed = await fixture.admin.connect()
+    try {
+      await otherSeed.query('BEGIN')
+      await otherSeed.query(
+        'SELECT set_config($1,$2,true)',
+        [COMPANY_LEDGER_CONTEXT_SETTING, databaseContext(
+          fixture,
+          otherCompanyId,
+          fixture.ownerId,
+          fixture.ownerSubject,
+        )],
+      )
+      await otherSeed.query(
+        `INSERT INTO company_ledger_accounts
+         (firm_id,company_id,id,code,name,account_class,created_by,updated_by)
+         VALUES($1,$2,$3,'1000','Fictional Separate Cash','asset',$4,$4)`,
+        [fixture.firmId, otherCompanyId, otherAccountId, fixture.ownerId],
+      )
+      await otherSeed.query(
+        `INSERT INTO company_ledger_audit
+         (id,firm_id,company_id,record_type,record_id,actor_id,action,previous_version,resulting_version)
+         VALUES($1,$2,$3,'account',$4,$5,'account.create',NULL,1)`,
+        [randomUUID(), fixture.firmId, otherCompanyId, otherAccountId, fixture.ownerId],
+      )
+      await otherSeed.query('COMMIT')
+    } catch (error) {
+      await otherSeed.query('ROLLBACK')
+      throw error
+    } finally {
+      otherSeed.release()
+    }
 
     expect((await fixture.app.query(
       'SELECT company_id FROM company_ledger_accounts ORDER BY company_id',
@@ -544,6 +563,18 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
          VALUES($1,$2,$3,'settings',$4,$5,'settings.create',NULL,1)`,
         [randomUUID(), fixture.firmId, fixture.companyId, fixture.companyId, fixture.ownerId],
       )
+      await client.query(
+        `INSERT INTO company_accounting_periods
+         (firm_id,company_id,period_key,period_start,period_end,updated_by)
+         VALUES($1,$2,'2025-01','2025-01-01','2025-01-31',$3)`,
+        [fixture.firmId, fixture.companyId, fixture.ownerId],
+      )
+      await client.query(
+        `INSERT INTO company_ledger_audit
+         (id,firm_id,company_id,record_type,record_id,actor_id,action,previous_version,resulting_version)
+         VALUES($1,$2,$3,'period','2025-01',$4,'period.create',NULL,1)`,
+        [randomUUID(), fixture.firmId, fixture.companyId, fixture.ownerId],
+      )
       await client.query('COMMIT')
     } catch (error) {
       await client.query('ROLLBACK')
@@ -560,6 +591,8 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
        WHERE firm_id=$1 AND company_id=$2 AND record_type='settings'`,
       [fixture.firmId, fixture.companyId],
     )).rows).toEqual([{ action: 'settings.create', resulting_version: 1 }])
+    await expect(fixture.service.provisionPeriods(owner, fixture.companyId, '2025-01', '2025-01'))
+      .resolves.toHaveLength(1)
   })
 
   it('enforces viewer write denial and binds row/audit actors to the signed identity', async () => {
