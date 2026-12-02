@@ -135,7 +135,7 @@ async function setup() {
     )
     await admin.query(`GRANT SELECT, INSERT, UPDATE ON company_ledger_settings TO ${pg.escapeIdentifier(role)}`)
     await admin.query(`GRANT SELECT ON company_ledger_accounts TO ${pg.escapeIdentifier(role)}`)
-    await admin.query(`GRANT SELECT, INSERT ON company_accounting_periods TO ${pg.escapeIdentifier(role)}`)
+    await admin.query(`GRANT SELECT, INSERT, UPDATE ON company_accounting_periods TO ${pg.escapeIdentifier(role)}`)
     await admin.query(`GRANT SELECT, INSERT, UPDATE ON company_journal_entries TO ${pg.escapeIdentifier(role)}`)
     await admin.query(`GRANT SELECT, INSERT, DELETE ON company_journal_lines TO ${pg.escapeIdentifier(role)}`)
     await admin.query(`GRANT SELECT ON company_transaction_references TO ${pg.escapeIdentifier(role)}`)

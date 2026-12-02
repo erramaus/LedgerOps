@@ -93,9 +93,22 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
              'company_ledger_audit', 'ledgerops_context_keys'
            ]) AS protected(table_name)
            CROSS JOIN LATERAL unnest(
-             CASE WHEN protected.table_name = 'ledgerops_context_keys'
-               THEN ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER']
-               ELSE ARRAY['TRUNCATE', 'TRIGGER']
+             CASE
+               WHEN protected.table_name = 'ledgerops_context_keys'
+                 THEN ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER']
+               WHEN protected.table_name = 'company_ledger_settings'
+                 THEN ARRAY['DELETE', 'TRUNCATE', 'TRIGGER']
+               WHEN protected.table_name = 'company_ledger_accounts'
+                 THEN ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER']
+               WHEN protected.table_name = 'company_accounting_periods'
+                 THEN ARRAY['DELETE', 'TRUNCATE', 'TRIGGER']
+               WHEN protected.table_name = 'company_journal_entries'
+                 THEN ARRAY['DELETE', 'TRUNCATE', 'TRIGGER']
+               WHEN protected.table_name = 'company_journal_lines'
+                 THEN ARRAY['UPDATE', 'TRUNCATE', 'TRIGGER']
+               WHEN protected.table_name = 'company_transaction_references'
+                 THEN ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER']
+               ELSE ARRAY['UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER']
              END
            ) AS permission(privilege)
            WHERE has_table_privilege(
@@ -108,7 +121,7 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
            SELECT 1 FROM (VALUES
              ('company_ledger_settings','SELECT'), ('company_ledger_settings','INSERT'), ('company_ledger_settings','UPDATE'),
              ('company_ledger_accounts','SELECT'),
-             ('company_accounting_periods','SELECT'), ('company_accounting_periods','INSERT'),
+             ('company_accounting_periods','SELECT'), ('company_accounting_periods','INSERT'), ('company_accounting_periods','UPDATE'),
              ('company_journal_entries','SELECT'), ('company_journal_entries','INSERT'), ('company_journal_entries','UPDATE'),
              ('company_journal_lines','SELECT'), ('company_journal_lines','INSERT'), ('company_journal_lines','DELETE'),
              ('company_transaction_references','SELECT'),

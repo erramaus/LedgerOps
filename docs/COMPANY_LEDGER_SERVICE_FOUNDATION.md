@@ -38,10 +38,13 @@ The service provides:
 
 Writes run in PostgreSQL transactions, require expected versions, validate
 drafts against authoritative database records, and write audit events in the
-same transaction. The service locks period, journal, and account rows. Period
-reads used as write guards use share locks, which prevent concurrent period
-state changes without granting the runtime role period updates. Migration 011
-triggers recheck company status and actor permissions under share locks.
+same transaction. The service locks period and journal rows, and locks the
+company settings row while provisioning periods. PostgreSQL requires UPDATE
+privilege for period row locks, so the runtime role has that privilege;
+migration 009 limits period updates to valid, versioned, audited state
+transitions, with reopening restricted to owners. Account rows remain
+read-only and are not row-locked. Migration 011 triggers recheck company
+status and actor permissions under share locks.
 
 ## Database authorization and posting lockout
 
