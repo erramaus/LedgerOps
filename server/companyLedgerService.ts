@@ -49,8 +49,9 @@ export class CompanyLedgerServiceError extends Error {
   constructor(
     readonly code: 'INVALID' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFLICT' | 'UNAVAILABLE',
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(message)
+    super(message, options)
     this.name = 'CompanyLedgerServiceError'
   }
 }
@@ -129,7 +130,9 @@ function assertUuid(value: unknown, label: string): asserts value is string {
 
 function dbFailure(error: unknown): CompanyLedgerServiceError | null {
   if (!plainObject(error) || typeof error.code !== 'string') return null
-  if (error.code === '42501') return new CompanyLedgerServiceError('FORBIDDEN', 'Company ledger access denied.')
+  if (error.code === '42501') {
+    return new CompanyLedgerServiceError('FORBIDDEN', 'Company ledger access denied.', { cause: error })
+  }
   if (error.code === '23505' || error.code === '40001' || error.code === '40P01') {
     return new CompanyLedgerServiceError('CONFLICT', 'The company ledger changed; reload and retry.')
   }
