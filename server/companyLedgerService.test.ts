@@ -514,9 +514,12 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
 
   it('allows a signed owner direct SQL write only when it includes the required audit row', async () => {
     const fixture = await setup()
+    const owner = fixture.actorFor(fixture.ownerId, fixture.ownerSubject)
+    await expect(fixture.service.listAccounts(owner, fixture.companyId)).resolves.toHaveLength(2)
     const client = await fixture.app.connect()
     try {
       await client.query('BEGIN')
+      await assertCompanyLedgerRuntimeRole(client)
       await client.query(
         'SELECT set_config($1,$2,true)',
         [COMPANY_LEDGER_CONTEXT_SETTING, databaseContext(
@@ -530,6 +533,10 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
         `INSERT INTO company_ledger_settings(firm_id,company_id,created_by,updated_by)
          VALUES($1,$2,$3,$3)`,
         [fixture.firmId, fixture.companyId, fixture.ownerId],
+      )
+      await client.query(
+        'SELECT version FROM company_ledger_settings WHERE firm_id=$1 AND company_id=$2 FOR UPDATE',
+        [fixture.firmId, fixture.companyId],
       )
       await client.query(
         `INSERT INTO company_ledger_audit
