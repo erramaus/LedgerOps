@@ -445,12 +445,12 @@ export class PostgresCompanyLedgerService {
     )
   }
 
-  private async loadAccounts(client: pg.PoolClient, actor: AuthorizedActor, companyId: string) {
+  private async loadAccounts(client: pg.PoolClient, actor: AuthorizedActor, companyId: string, lock = false) {
     const result = await client.query<AccountRow>(
       `SELECT id, code, name, account_class, status, version
        FROM company_ledger_accounts
        WHERE firm_id = $1 AND company_id = $2
-       ORDER BY id`,
+       ORDER BY id ${lock ? 'FOR SHARE' : ''}`,
       [actor.firmId, companyId],
     )
     return result.rows.map((row) => mapAccount(row, actor, companyId))
@@ -620,7 +620,7 @@ export class PostgresCompanyLedgerService {
     if (!period || period.status !== 'open') {
       return { ok: false, code: 'CONFLICT', message: 'An open accounting period is required for this journal.' }
     }
-    const accounts = await this.loadAccounts(client, actor, companyId)
+    const accounts = await this.loadAccounts(client, actor, companyId, lockRows)
     const entry: CompanyJournalEntry = {
       firmId: actor.firmId,
       companyId,

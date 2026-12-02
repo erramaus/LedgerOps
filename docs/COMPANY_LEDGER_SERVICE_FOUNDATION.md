@@ -42,9 +42,10 @@ same transaction. The service locks period and journal rows, and locks the
 company settings row while provisioning periods. PostgreSQL requires UPDATE
 privilege for period row locks, so the runtime role has that privilege;
 migration 009 limits period updates to valid, versioned, audited state
-transitions, with reopening restricted to owners. Account rows remain
-read-only and are not row-locked. Migration 011 triggers recheck company
-status and actor permissions under share locks.
+transitions, with reopening restricted to owners. Account rows are row-locked while validating drafts; account changes remain
+actor-bound, versioned, company-scoped, and audited by database triggers.
+Migration 011 triggers recheck company status and actor permissions under
+share locks.
 
 ## Database authorization and posting lockout
 

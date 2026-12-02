@@ -54,7 +54,7 @@ GRANT SELECT ON
 TO ledgerops_runtime;
 
 GRANT SELECT, INSERT, UPDATE ON company_ledger_settings TO ledgerops_runtime;
-GRANT SELECT ON company_ledger_accounts TO ledgerops_runtime;
+GRANT SELECT, UPDATE ON company_ledger_accounts TO ledgerops_runtime;
 GRANT SELECT, INSERT, UPDATE ON company_accounting_periods TO ledgerops_runtime;
 GRANT SELECT, INSERT, UPDATE ON company_journal_entries TO ledgerops_runtime;
 GRANT SELECT, INSERT, DELETE ON company_journal_lines TO ledgerops_runtime;
@@ -64,12 +64,14 @@ GRANT SELECT, INSERT ON company_ledger_audit TO ledgerops_runtime;
 
 Use the actual migration schema instead of `public` when the disposable
 database uses a separate schema. The grants intentionally provide no
-authorization-table writes, context-key access, account writes, period
-deletes, audit updates/deletes, `TRUNCATE`, trigger or policy administration,
-schema creation, ownership, or RLS bypass. Period updates are restricted by
-the database to valid, versioned, audited state transitions; reopening a
-closed period requires an active owner. The tables and security-definer
-functions must remain owned by a separate migration owner role.
+authorization-table writes, context-key access, account inserts/deletes,
+period deletes, audit updates/deletes, `TRUNCATE`, trigger or policy
+administration, schema creation, ownership, or RLS bypass. Account updates are
+actor-bound, company-scoped, versioned, and audited. Period updates are
+restricted by the database to valid, versioned, audited state transitions;
+reopening a closed period requires an active owner. The tables and
+security-definer functions must remain owned by a separate migration owner
+role.
 
 ## Signing key setup
 

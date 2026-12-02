@@ -99,7 +99,7 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
                WHEN protected.table_name = 'company_ledger_settings'
                  THEN ARRAY['DELETE', 'TRUNCATE', 'TRIGGER']
                WHEN protected.table_name = 'company_ledger_accounts'
-                 THEN ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER']
+                 THEN ARRAY['INSERT', 'DELETE', 'TRUNCATE', 'TRIGGER']
                WHEN protected.table_name = 'company_accounting_periods'
                  THEN ARRAY['DELETE', 'TRUNCATE', 'TRIGGER']
                WHEN protected.table_name = 'company_journal_entries'
@@ -120,7 +120,7 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
          NOT EXISTS (
            SELECT 1 FROM (VALUES
              ('company_ledger_settings','SELECT'), ('company_ledger_settings','INSERT'), ('company_ledger_settings','UPDATE'),
-             ('company_ledger_accounts','SELECT'),
+             ('company_ledger_accounts','SELECT'), ('company_ledger_accounts','UPDATE'),
              ('company_accounting_periods','SELECT'), ('company_accounting_periods','INSERT'), ('company_accounting_periods','UPDATE'),
              ('company_journal_entries','SELECT'), ('company_journal_entries','INSERT'), ('company_journal_entries','UPDATE'),
              ('company_journal_lines','SELECT'), ('company_journal_lines','INSERT'), ('company_journal_lines','DELETE'),
