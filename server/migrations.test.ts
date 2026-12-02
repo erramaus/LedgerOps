@@ -44,7 +44,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     const database = await openIsolatedDatabase()
     const pool = database.connect()
 
-    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
     expect(await runMigrations(pool)).toEqual([])
     await expect(assertMigrationsCurrent(pool)).resolves.toBeUndefined()
     expect(await database.schema.ownTables()).toEqual([
@@ -80,6 +80,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
       'firm_review_decisions',
       'firm_users',
       'firms',
+      'ledgerops_context_keys',
       'ledgerops_schema_migrations',
       'month_end_records',
       'reconciliation_records',
@@ -113,7 +114,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     expect(result.rows).toHaveLength(1)
     expect(result.rows[0].definition).toContain('BEFORE DELETE OR UPDATE')
     expect(result.rows[0].trigger_type).toBe(27)
-    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
   })
 
   it.each([
@@ -200,7 +201,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     const second = database.connect()
 
     const results = await Promise.all([runMigrations(first), runMigrations(second)])
-    expect(results.flat().sort((left, right) => left - right)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    expect(results.flat().sort((left, right) => left - right)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
     await expect(assertMigrationsCurrent(first)).resolves.toBeUndefined()
   })
 
@@ -213,13 +214,13 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
        VALUES ('legacy-entry', 'legacy-client', 'posted', 4, '2026-01-02T00:00:00Z', '{"id":"legacy-entry","version":4}')`,
     )
 
-    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    expect(await runMigrations(pool)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
     const adopted = await pool.query('SELECT id, version, data FROM demo_entries WHERE id = $1', ['legacy-entry'])
     expect(adopted.rows[0]).toMatchObject({ id: 'legacy-entry', version: 4, data: { id: 'legacy-entry', version: 4 } })
     await expect(assertMigrationsCurrent(pool)).resolves.toBeUndefined()
   })
 
-  it('applies migrations 008–011 to a populated 001–007 schema without changing existing records or checksums', async () => {
+  it('applies migrations 008–012 to a populated 001–007 schema without changing existing records or checksums', async () => {
     const database = await openIsolatedDatabase()
     const pool = database.connect()
     expect(await runMigrations(pool, migrations.slice(0, 7))).toEqual([1, 2, 3, 4, 5, 6, 7])
@@ -242,7 +243,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     const beforeMemberships = await pool.query('SELECT * FROM firm_memberships WHERE firm_id=$1', [firmId])
     const beforeChecksums = await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations ORDER BY version')
 
-    expect(await runMigrations(pool)).toEqual([8, 9, 10, 11])
+    expect(await runMigrations(pool)).toEqual([8, 9, 10, 11, 12])
     expect((await pool.query('SELECT * FROM review_decisions ORDER BY id')).rows).toEqual(beforeRows.rows)
     expect((await pool.query('SELECT * FROM firms WHERE id=$1', [firmId])).rows).toEqual(beforeFirm.rows)
     expect((await pool.query('SELECT * FROM firm_memberships WHERE firm_id=$1', [firmId])).rows).toEqual(beforeMemberships.rows)
@@ -253,13 +254,13 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     await expect(assertMigrationsCurrent(pool)).resolves.toBeUndefined()
   })
 
-  it('applies migrations 009–011 to an existing 001–008 schema without changing prior migration checksums', async () => {
+  it('applies migrations 009–012 to an existing 001–008 schema without changing prior migration checksums', async () => {
     const database = await openIsolatedDatabase()
     const pool = database.connect()
     expect(await runMigrations(pool, migrations.slice(0, 8))).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
     const before = await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations ORDER BY version')
 
-    expect(await runMigrations(pool)).toEqual([9, 10, 11])
+    expect(await runMigrations(pool)).toEqual([9, 10, 11, 12])
     expect((await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations WHERE version<=8 ORDER BY version')).rows).toEqual(before.rows)
     expect(await database.schema.ownTables()).toEqual(expect.arrayContaining([
       'company_ledger_settings',
@@ -279,7 +280,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     await runMigrations(pool, migrations.slice(0, 9))
     const before = await pool.query('SELECT version,name,checksum FROM ledgerops_schema_migrations ORDER BY version')
 
-    expect(await runMigrations(pool)).toEqual([10, 11])
+    expect(await runMigrations(pool)).toEqual([10, 11, 12])
     const postingConstraint = (await pool.query(
       `SELECT convalidated, pg_get_constraintdef(oid) AS definition
        FROM pg_constraint WHERE conname = 'company_journal_posting_disabled'`,
@@ -296,7 +297,7 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
     const database = await openIsolatedDatabase()
     const pool = database.connect()
     await runMigrations(pool, migrations.slice(0, 10))
-    expect(await runMigrations(pool)).toEqual([11])
+    expect(await runMigrations(pool)).toEqual([11, 12])
     const guards = await pool.query<{ proname: string; prosecdef: boolean; proconfig: string[] | null }>(
       `SELECT p.proname, p.prosecdef, p.proconfig
        FROM pg_proc p
@@ -313,6 +314,60 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
       expect(guard.prosecdef).toBe(true)
       expect(guard.proconfig).toContain('search_path=pg_catalog')
     }
+    await expect(assertMigrationsCurrent(pool)).resolves.toBeUndefined()
+  })
+
+  it('forces tenant RLS policies on every ledger table and preserves migrations 001–011', async () => {
+    const database = await openIsolatedDatabase()
+    const pool = database.connect()
+    await runMigrations(pool, migrations.slice(0, 11))
+    const before = await pool.query(
+      'SELECT version,name,checksum FROM ledgerops_schema_migrations ORDER BY version',
+    )
+
+    expect(await runMigrations(pool)).toEqual([12])
+    const rowSecurity = await pool.query<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
+      `SELECT relation.relrowsecurity, relation.relforcerowsecurity
+       FROM pg_class relation
+       JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+       WHERE namespace.nspname = current_schema()
+         AND relation.relname = ANY($1::text[])`,
+      [[
+        'company_ledger_settings',
+        'company_ledger_accounts',
+        'company_accounting_periods',
+        'company_journal_entries',
+        'company_journal_lines',
+        'company_transaction_references',
+        'company_ledger_audit',
+      ]],
+    )
+    expect(rowSecurity.rows).toHaveLength(7)
+    expect(rowSecurity.rows.every((row) => row.relrowsecurity && row.relforcerowsecurity)).toBe(true)
+    const policies = await pool.query<{ tablename: string; policyname: string; qual: string; with_check: string | null }>(
+      `SELECT tablename, policyname, qual, with_check
+       FROM pg_policies
+       WHERE schemaname = current_schema()
+         AND (
+           tablename LIKE 'company_ledger_%'
+           OR tablename IN (
+             'company_accounting_periods',
+             'company_journal_entries',
+             'company_journal_lines',
+             'company_transaction_references'
+           )
+         )`,
+    )
+    expect(policies.rows).toHaveLength(14)
+    expect(policies.rows.every((policy) => policy.qual.includes('ledgerops_company_scope_allowed'))).toBe(true)
+    expect(policies.rows.filter((policy) => policy.policyname === 'company_ledger_tenant_write')
+      .every((policy) => policy.with_check?.includes('ledgerops_company_scope_allowed'))).toBe(true)
+    expect((await pool.query(
+      'SELECT ledgerops_context_key_configured() AS configured',
+    )).rows[0].configured).toBe(false)
+    expect((await pool.query(
+      'SELECT version,name,checksum FROM ledgerops_schema_migrations WHERE version<=11 ORDER BY version',
+    )).rows).toEqual(before.rows)
     await expect(assertMigrationsCurrent(pool)).resolves.toBeUndefined()
   })
 

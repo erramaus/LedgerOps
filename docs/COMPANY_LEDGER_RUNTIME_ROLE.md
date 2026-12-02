@@ -1,36 +1,40 @@
-# Company Ledger Runtime Database Role (Step 4O)
+# Company Ledger Runtime Role and Tenant Isolation (Step 4P)
 
 ## Scope and status
 
-The ledger service must use a dedicated PostgreSQL login configured only as
-`LEDGEROPS_LEDGER_DATABASE_URL`. It must never fall back to `DATABASE_URL`.
-Keep this connection string in a local secret manager or an ignored local
-environment file; do not put it in source control, logs, support output, or
-documentation.
+Migration 012 enables and forces row-level security (RLS) on all seven company
+ledger tables. The API server must use a dedicated PostgreSQL login configured
+only as `LEDGEROPS_LEDGER_DATABASE_URL`; it must never fall back to
+`DATABASE_URL`. This login is not a table, schema, or function owner and does
+not have `BYPASSRLS`. Keep connection strings and signing keys in a local
+secret manager or ignored local environment file, never in source control,
+logs, support output, or documentation.
 
-The role verifier is:
+The verifier is:
 
 ```powershell
 npx.cmd tsx scripts/verify-company-ledger-role.ts
 ```
 
-It reads the dedicated environment variable, checks the connected role's
-catalog privileges and the migrations 009–011 protections, and prints only a
-redacted pass/fail result. It does not configure the database, run migrations,
-or verify a deployment's external secrets. Do not point it at a production
-database for this development procedure.
+It reads the dedicated runtime URL and `LEDGEROPS_LEDGER_CONTEXT_SECRET`,
+checks least-privilege grants, forced RLS, policies, actor triggers, the
+posting lock, and verifies that the application signing key matches the
+protected database key. It prints only a redacted pass/fail result. It does not
+run migrations or verify external deployment secrets. Do not point it at a
+production database for this local development procedure.
 
-The handlers in `server/companyLedgerApi.ts` remain unmounted from
-`server/app.ts`; no production route or UI can reach them. The verifier is a
-prerequisite, not permission to mount the routes or enable posting.
+The API router remains unmounted from `server/app.ts`; no production route or
+UI can reach it. The verifier is a prerequisite, not permission to mount routes
+or enable posting.
 
-## Disposable database role setup
+## Disposable PostgreSQL role setup
 
 Run the following as a disposable database administrator only, after applying
-migrations 001–011 to a disposable PostgreSQL 18 database. Substitute the
-schema and role identifiers for the local test database. Set a random password
-using a secure local prompt or secret manager; do not put a real password in a
-SQL transcript or shell history.
+migrations 001–012 to a disposable PostgreSQL 18 database. `pgcrypto` must be
+available to the migration role. Substitute the schema and role identifiers
+for the local test database. Set a random password using a secure local prompt
+or secret manager; do not put a real password in a SQL transcript or shell
+history.
 
 ```sql
 CREATE ROLE ledgerops_runtime
@@ -38,6 +42,12 @@ CREATE ROLE ledgerops_runtime
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE ON SCHEMA public TO ledgerops_runtime;
+
+GRANT EXECUTE ON FUNCTION
+  public.ledgerops_company_context_claims(),
+  public.ledgerops_company_scope_allowed(uuid,uuid,boolean),
+  public.ledgerops_context_key_configured()
+TO ledgerops_runtime;
 
 GRANT SELECT ON
   firms, firm_users, firm_memberships, firm_clients, client_memberships
@@ -54,46 +64,67 @@ GRANT SELECT, INSERT ON company_ledger_audit TO ledgerops_runtime;
 
 Use the actual migration schema instead of `public` when the disposable
 database uses a separate schema. The grants intentionally provide no
-authorization-table writes, account writes, audit updates/deletes, `TRUNCATE`,
-trigger administration, schema creation, or ownership. The tables and the
-security-definer guard functions must remain owned by a separate migration
-owner role.
+authorization-table writes, context-key access, account writes, audit
+updates/deletes, `TRUNCATE`, trigger or policy administration, schema creation,
+ownership, or RLS bypass. The tables and security-definer functions must remain
+owned by a separate migration owner role.
 
-Set `LEDGEROPS_LEDGER_DATABASE_URL` only in the local process environment (or
-an ignored local environment file loaded by `dotenv`) with the dedicated login,
-then run the verifier command above. It fails closed if the URL is missing,
-the runtime role is privileged/owns protected objects, required least-
-privilege grants are missing, unsafe grants are present, the posting check is
-not validated, or either migration 011 guard is absent, unsafe, or owned by
-the runtime role.
+## Signing key setup
+
+Generate one random 32-byte key and encode it as 64 hexadecimal characters.
+Set that value in the local backend environment as
+`LEDGEROPS_LEDGER_CONTEXT_SECRET`. To provision the matching value into a
+**local disposable database only**, set:
+
+- `LEDGEROPS_LEDGER_MIGRATION_DATABASE_URL` to a migration-owner URL whose
+  host is loopback and database name includes `test`.
+- `LEDGEROPS_LEDGER_CONTEXT_SECRET` to the same 64-character hexadecimal key.
+
+Then run:
+
+```powershell
+npx.cmd tsx scripts/provision-local-ledger-context-key.ts
+```
+
+The script refuses non-loopback or non-test databases and never displays the
+URL or key. It updates only the dedicated key row in the selected schema; it
+does not run migrations. For a different environment, use a separately
+authorized secret-provisioning procedure, not this local-only script.
+
+The RLS context is a short-lived HMAC-signed capability created from an
+authenticated server session, scoped to one firm, user, and company. PostgreSQL
+validates the signature and then checks active OIDC identity mapping, firm
+membership, explicit company grant, company state, and owner/bookkeeper/viewer
+permissions from live authorization tables for each statement. These
+authorization rows are share-locked, so a revocation serializes with in-flight
+ledger work. The database never treats a client-selected GUC value as trusted:
+the context setting is only a carrier for a signed ticket and is independently
+verified on every RLS policy evaluation.
 
 ## What is and is not proven
 
 - The PostgreSQL 18 integration suite creates a disposable runtime role with
-  the grants above. It verifies service-level company scoping and revocation,
-  denies authorization-table mutation, rejects direct posting, rejects
-  removing the posting constraint or changing a guard function, and confirms a
-  direct ledger mutation without its required audit event fails at commit.
+  the grants above. It verifies direct SQL sees no ledger rows without a valid
+  ticket, a forged GUC cannot authorize access, a signed ticket cannot read a
+  second company, and revocation removes visibility. It also checks viewer
+  write denial and actor binding; denies authorization-table mutation; rejects
+  direct posting, removal of posting restrictions, and audit-bypassing writes.
 - The service checks the role on every database transaction. A failure is
   returned as an unavailable service; it is not silently allowed to proceed.
-- Company authorization is enforced by the service against the authenticated
-  OIDC actor, active firm membership, and explicit company grant. The
-  migrations do **not** implement row-level security. A holder of the
-  server-only database credential can issue direct SQL reads across companies
-  because the runtime role needs table-level `SELECT` for service queries.
-  Therefore this role is not safe to give to a browser, desktop client, or
-  untrusted operator. Direct credential-compromise isolation remains a
-  production prerequisite; do not claim the database login itself is
-  tenant-isolated.
+- Service and database authorization checks are independent. RLS restricts a
+  valid ticket to one company, and database checks use live grants rather than
+  trusting role claims embedded in the ticket. The runtime role cannot alter
+  policies, the context key, actor guards, or the posting constraint.
+  Superusers and migration owners remain privileged; never use those
+  credentials for ordinary application queries.
 - The verifier tests the database to which its environment variable points.
   It cannot establish that Render, GitHub, or another deployment has the same
-  runtime secret or grants. No external deployment credential is verified by
-  this procedure.
+  runtime secret, grants, or signing key. No external deployment credential is
+  verified by this procedure.
 
 ## Safe next gate
 
 Keep the API router disconnected. Before considering route mounting, separately
-approve a production access design, verify the intended external runtime
-credential through an authorized read-only process, resolve the server-only
-credential compromise boundary, and complete a security review. Posting,
-QuickBooks integration, and offline synchronization remain disabled.
+verify the intended external runtime credential and matching context key
+through an authorized read-only process, and complete a security review.
+Posting, QuickBooks integration, and offline synchronization remain disabled.

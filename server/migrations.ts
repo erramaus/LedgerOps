@@ -11,6 +11,7 @@ import { companyReviewDecisionsMigration } from './migrations/008_company_review
 import { companyLedgerMigration } from './migrations/009_company_ledger.js'
 import { companyLedgerPostingLockoutMigration } from './migrations/010_company_ledger_posting_lockout.js'
 import { companyLedgerPrivilegeSafeLocksMigration } from './migrations/011_company_ledger_privilege_safe_locks.js'
+import { companyLedgerRowSecurityMigration } from './migrations/012_company_ledger_row_security.js'
 
 export type Migration = {
   version: number
@@ -19,7 +20,7 @@ export type Migration = {
   validate?: (client: PoolClient) => Promise<void>
 }
 
-export const migrations: readonly Migration[] = [initialStoreSchemaMigration, reviewDecisionsMigration, automationRulesMigration, clientRequestsMigration, firmFoundationMigration, firmClientRequestsMigration, companyManagementMigration, companyReviewDecisionsMigration, companyLedgerMigration, companyLedgerPostingLockoutMigration, companyLedgerPrivilegeSafeLocksMigration]
+export const migrations: readonly Migration[] = [initialStoreSchemaMigration, reviewDecisionsMigration, automationRulesMigration, clientRequestsMigration, firmFoundationMigration, firmClientRequestsMigration, companyManagementMigration, companyReviewDecisionsMigration, companyLedgerMigration, companyLedgerPostingLockoutMigration, companyLedgerPrivilegeSafeLocksMigration, companyLedgerRowSecurityMigration]
 const MIGRATION_LOCK_KEY = '5812402391846201'
 const TRACKING_TABLE = 'ledgerops_schema_migrations'
 

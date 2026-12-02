@@ -32,6 +32,12 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
     has_required_ledger_privileges: boolean
     has_validated_posting_lock: boolean
     safe_guard_count: number
+    forced_rls_count: number
+    tenant_policy_count: number
+    all_ledger_policy_count: number
+    actor_context_trigger_count: number
+    has_context_key: boolean
+    has_context_function_privileges: boolean
   }>(
     `WITH current_namespace AS (
        SELECT oid, nspowner FROM pg_namespace WHERE nspname = current_schema()
@@ -46,7 +52,7 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
              'company_ledger_settings', 'company_ledger_accounts',
              'company_accounting_periods', 'company_journal_entries',
              'company_journal_lines', 'company_transaction_references',
-             'company_ledger_audit'
+             'company_ledger_audit', 'ledgerops_context_keys'
            ])
            AND pg_has_role(current_user, relation.relowner, 'MEMBER')
        ) OR EXISTS (
@@ -57,7 +63,11 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
          WHERE procedure.pronamespace = namespace.oid
            AND procedure.proname IN (
              'ledgerops_company_ledger_active_company_guard',
-             'ledgerops_company_ledger_actor_guard'
+             'ledgerops_company_ledger_actor_guard',
+             'ledgerops_company_context_claims',
+             'ledgerops_company_scope_allowed',
+             'ledgerops_company_actor_context_guard',
+             'ledgerops_context_key_configured'
            )
            AND pg_has_role(current_user, procedure.proowner, 'MEMBER')
        ) AS owns_protected_objects
@@ -80,9 +90,14 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
              'company_ledger_settings', 'company_ledger_accounts',
              'company_accounting_periods', 'company_journal_entries',
              'company_journal_lines', 'company_transaction_references',
-             'company_ledger_audit'
+             'company_ledger_audit', 'ledgerops_context_keys'
            ]) AS protected(table_name)
-           CROSS JOIN unnest(ARRAY['TRUNCATE', 'TRIGGER']) AS permission(privilege)
+           CROSS JOIN LATERAL unnest(
+             CASE WHEN protected.table_name = 'ledgerops_context_keys'
+               THEN ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'TRIGGER']
+               ELSE ARRAY['TRUNCATE', 'TRIGGER']
+             END
+           ) AS permission(privilege)
            WHERE has_table_privilege(
              current_user,
              to_regclass(format('%I.%I', current_schema(), protected.table_name)),
@@ -104,7 +119,22 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
              to_regclass(format('%I.%I', current_schema(), required.table_name)),
              required.privilege
            )
-         ) AS has_required_ledger_privileges
+         ) AS has_required_ledger_privileges,
+         has_function_privilege(
+           current_user,
+           to_regprocedure(format('%I.ledgerops_company_context_claims()', current_schema())),
+           'EXECUTE'
+         )
+         AND has_function_privilege(
+           current_user,
+           to_regprocedure(format('%I.ledgerops_company_scope_allowed(uuid,uuid,boolean)', current_schema())),
+           'EXECUTE'
+         )
+         AND has_function_privilege(
+           current_user,
+           to_regprocedure(format('%I.ledgerops_context_key_configured()', current_schema())),
+           'EXECUTE'
+         ) AS has_context_function_privileges
      ),
      lock_checks AS (
        SELECT
@@ -125,12 +155,70 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
            JOIN current_namespace namespace ON namespace.oid = procedure.pronamespace
            WHERE procedure.proname IN (
              'ledgerops_company_ledger_active_company_guard',
-             'ledgerops_company_ledger_actor_guard'
+             'ledgerops_company_ledger_actor_guard',
+             'ledgerops_company_context_claims',
+             'ledgerops_company_scope_allowed',
+             'ledgerops_company_actor_context_guard',
+             'ledgerops_context_key_configured'
            )
              AND procedure.prosecdef
              AND procedure.proconfig @> ARRAY['search_path=pg_catalog']
              AND NOT pg_has_role(current_user, procedure.proowner, 'MEMBER')
-         ) AS safe_guard_count
+         ) AS safe_guard_count,
+         (
+           SELECT count(*)::int
+           FROM pg_class relation
+           JOIN current_namespace namespace ON namespace.oid = relation.relnamespace
+           WHERE relation.relname = ANY(ARRAY[
+             'company_ledger_settings', 'company_ledger_accounts',
+             'company_accounting_periods', 'company_journal_entries',
+             'company_journal_lines', 'company_transaction_references',
+             'company_ledger_audit'
+           ])
+             AND relation.relrowsecurity
+             AND relation.relforcerowsecurity
+         ) AS forced_rls_count,
+         (
+           SELECT count(*)::int
+           FROM pg_policies policy
+           WHERE policy.schemaname = current_schema()
+             AND policy.tablename = ANY(ARRAY[
+               'company_ledger_settings', 'company_ledger_accounts',
+               'company_accounting_periods', 'company_journal_entries',
+               'company_journal_lines', 'company_transaction_references',
+               'company_ledger_audit'
+             ])
+             AND policy.policyname IN ('company_ledger_tenant_read', 'company_ledger_tenant_write')
+             AND policy.qual LIKE '%ledgerops_company_scope_allowed%'
+             AND (policy.with_check IS NULL OR policy.with_check LIKE '%ledgerops_company_scope_allowed%')
+         ) AS tenant_policy_count,
+         (
+           SELECT count(*)::int
+           FROM pg_policies policy
+           WHERE policy.schemaname = current_schema()
+             AND policy.tablename = ANY(ARRAY[
+               'company_ledger_settings', 'company_ledger_accounts',
+               'company_accounting_periods', 'company_journal_entries',
+               'company_journal_lines', 'company_transaction_references',
+               'company_ledger_audit'
+             ])
+         ) AS all_ledger_policy_count,
+         (
+           SELECT count(*)::int
+           FROM pg_trigger trigger_row
+           JOIN pg_class relation ON relation.oid = trigger_row.tgrelid
+           JOIN current_namespace namespace ON namespace.oid = relation.relnamespace
+           WHERE trigger_row.tgname IN (
+             'company_ledger_settings_context',
+             'company_ledger_accounts_context',
+             'company_accounting_periods_context',
+             'company_journal_entries_context',
+             'company_transaction_references_context',
+             'company_ledger_audit_context'
+           )
+             AND NOT trigger_row.tgisinternal
+             AND trigger_row.tgenabled <> 'D'
+         ) AS actor_context_trigger_count
      )
      SELECT
        role.rolsuper AS is_superuser,
@@ -142,8 +230,14 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
        privilege_checks.can_mutate_authorization,
        privilege_checks.can_use_unsafe_ledger_privileges,
        privilege_checks.has_required_ledger_privileges,
+       privilege_checks.has_context_function_privileges,
        lock_checks.has_validated_posting_lock,
-       lock_checks.safe_guard_count
+       lock_checks.safe_guard_count,
+       lock_checks.forced_rls_count,
+       lock_checks.tenant_policy_count,
+       lock_checks.all_ledger_policy_count,
+       lock_checks.actor_context_trigger_count,
+       ledgerops_context_key_configured() AS has_context_key
      FROM pg_roles role
      CROSS JOIN owned_objects
      CROSS JOIN privilege_checks
@@ -162,8 +256,14 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
     || role.can_mutate_authorization
     || role.can_use_unsafe_ledger_privileges
     || !role.has_required_ledger_privileges
+    || !role.has_context_function_privileges
     || !role.has_validated_posting_lock
-    || role.safe_guard_count !== 2) {
+    || role.safe_guard_count !== 6
+    || role.forced_rls_count !== 7
+    || role.tenant_policy_count !== 14
+    || role.all_ledger_policy_count !== 14
+    || role.actor_context_trigger_count !== 6
+    || !role.has_context_key) {
     throw new Error('Ledger database role failed the required least-privilege or posting-lock checks.')
   }
 }

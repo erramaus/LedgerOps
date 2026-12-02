@@ -7,6 +7,7 @@ import {
   PostgresCompanyLedgerService,
 } from './companyLedgerService.js'
 import { assertCompanyLedgerRuntimeRole } from './companyLedgerDatabase.js'
+import { createCompanyLedgerContextToken } from './companyLedgerContext.js'
 import { runMigrations } from './migrations.js'
 import { createIsolatedSchema, decideFromEnvironment, type IsolatedSchema } from './testDatabase.js'
 
@@ -45,6 +46,11 @@ async function setup() {
   let service: PostgresCompanyLedgerService | undefined
   try {
     await runMigrations(admin)
+    const contextSecret = randomBytes(32)
+    await admin.query(
+      'INSERT INTO ledgerops_context_keys(key_id,key_value) VALUES(1,$1)',
+      [contextSecret],
+    )
 
     const firmId = randomUUID()
     const companyId = randomUUID()
@@ -64,7 +70,7 @@ async function setup() {
     )
     await admin.query(
       `INSERT INTO firm_memberships(firm_id,user_id,role,status)
-     VALUES($1,$2,'owner','active'),($1,$3,'bookkeeper','active'),($1,$4,'client_viewer','active')`,
+       VALUES($1,$2,'owner','active'),($1,$3,'bookkeeper','active'),($1,$4,'client_viewer','active')`,
       [firmId, ownerId, bookkeeperId, viewerId],
     )
     await admin.query('INSERT INTO firm_clients(id,firm_id,name) VALUES($1,$2,$3)', [companyId, firmId, 'Fictional service company'])
@@ -105,6 +111,12 @@ async function setup() {
     roleCreated = true
     await admin.query(`GRANT USAGE ON SCHEMA ${pg.escapeIdentifier(schema.schema)} TO ${pg.escapeIdentifier(role)}`)
     await admin.query(
+      `GRANT EXECUTE ON FUNCTION ledgerops_company_context_claims(),
+       ledgerops_company_scope_allowed(uuid,uuid,boolean),
+       ledgerops_context_key_configured()
+       TO ${pg.escapeIdentifier(role)}`,
+    )
+    await admin.query(
       `GRANT SELECT ON firms, firm_users, firm_memberships, firm_clients, client_memberships
      TO ${pg.escapeIdentifier(role)}`,
     )
@@ -120,8 +132,8 @@ async function setup() {
     appUrl.username = role
     appUrl.password = password
     app = new pg.Pool({ connectionString: appUrl.toString(), max: 8 })
-    service = new PostgresCompanyLedgerService(appUrl.toString())
-    const resource = { schema, admin, app, service, role }
+    service = new PostgresCompanyLedgerService(appUrl.toString(), () => new Date(), contextSecret)
+    const resource = { schema, admin, app, service, role, contextSecret }
     active.push(resource)
     return {
       ...resource,
@@ -193,6 +205,20 @@ const lines = (debitAccountId: string, creditAccountId: string) => [
   { accountId: debitAccountId, debitCents: 5000, creditCents: 0, memo: 'Fictional debit' },
   { accountId: creditAccountId, debitCents: 0, creditCents: 5000, memo: 'Fictional credit' },
 ]
+
+function databaseContext(
+  fixture: Awaited<ReturnType<typeof setup>>,
+  companyId: string,
+  userId: string,
+  subject: string,
+) {
+  return createCompanyLedgerContextToken({
+    issuer: fixture.issuer,
+    subject,
+    firmId: fixture.firmId,
+    userId,
+  }, companyId, fixture.contextSecret)
+}
 
 describe('company ledger service session actor', () => {
   it('rejects missing, bypass-only, and expired authentication sessions', () => {
@@ -393,6 +419,164 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
       .rejects.toMatchObject({ code: 'FORBIDDEN' })
   })
 
+  it('forces direct SQL through signed, company-scoped RLS and rechecks revocation', async () => {
+    const fixture = await setup()
+    const otherCompanyId = randomUUID()
+    const otherAccountId = randomUUID()
+    await fixture.admin.query(
+      'INSERT INTO firm_clients(id,firm_id,name) VALUES($1,$2,$3)',
+      [otherCompanyId, fixture.firmId, 'Fictional separate tenant'],
+    )
+    await fixture.admin.query(
+      `INSERT INTO client_memberships(firm_id,client_id,user_id,status)
+       VALUES($1,$2,$3,'active')`,
+      [fixture.firmId, otherCompanyId, fixture.ownerId],
+    )
+    await fixture.admin.query(
+      `INSERT INTO company_ledger_accounts
+       (firm_id,company_id,id,code,name,account_class,created_by,updated_by)
+       VALUES($1,$2,$3,'1000','Fictional Separate Cash','asset',$4,$4)`,
+      [fixture.firmId, otherCompanyId, otherAccountId, fixture.ownerId],
+    )
+    await fixture.admin.query(
+      `INSERT INTO company_ledger_audit
+       (id,firm_id,company_id,record_type,record_id,actor_id,action,previous_version,resulting_version)
+       VALUES($1,$2,$3,'account',$4,$5,'account.create',NULL,1)`,
+      [randomUUID(), fixture.firmId, otherCompanyId, otherAccountId, fixture.ownerId],
+    )
+
+    expect((await fixture.app.query(
+      'SELECT company_id FROM company_ledger_accounts ORDER BY company_id',
+    )).rows).toEqual([])
+
+    const client = await fixture.app.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query(
+        'SELECT set_config($1,$2,true)',
+        ['ledgerops.company_context', 'untrusted.client.supplied.context'],
+      )
+      expect((await client.query('SELECT company_id FROM company_ledger_accounts')).rows).toEqual([])
+      await client.query(
+        'SELECT set_config($1,$2,true)',
+        ['ledgerops.company_context', databaseContext(
+          fixture,
+          fixture.companyId,
+          fixture.ownerId,
+          fixture.ownerSubject,
+        )],
+      )
+      expect((await client.query(
+        'SELECT company_id FROM company_ledger_accounts ORDER BY company_id',
+      )).rows).toEqual([
+        { company_id: fixture.companyId },
+        { company_id: fixture.companyId },
+      ])
+      await client.query('COMMIT')
+
+      await fixture.admin.query(
+        `UPDATE client_memberships SET status='revoked'
+         WHERE firm_id=$1 AND client_id=$2 AND user_id=$3`,
+        [fixture.firmId, fixture.companyId, fixture.ownerId],
+      )
+      await client.query('BEGIN')
+      await client.query(
+        'SELECT set_config($1,$2,true)',
+        ['ledgerops.company_context', databaseContext(
+          fixture,
+          fixture.companyId,
+          fixture.ownerId,
+          fixture.ownerSubject,
+        )],
+      )
+      expect((await client.query(
+        'SELECT company_id FROM company_ledger_accounts WHERE company_id=$1',
+        [fixture.companyId],
+      )).rows).toEqual([])
+      await client.query('COMMIT')
+    } finally {
+      client.release()
+    }
+  })
+
+  it('enforces viewer write denial and binds row/audit actors to the signed identity', async () => {
+    const fixture = await setup()
+    const client = await fixture.app.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query(
+        'SELECT set_config($1,$2,true)',
+        ['ledgerops.company_context', databaseContext(
+          fixture,
+          fixture.companyId,
+          fixture.viewerId,
+          fixture.viewerSubject,
+        )],
+      )
+      expect((await client.query('SELECT id FROM company_ledger_accounts')).rowCount).toBe(2)
+      await expect(client.query(
+        `INSERT INTO company_accounting_periods
+         (firm_id,company_id,period_key,period_start,period_end,updated_by)
+         VALUES($1,$2,'2026-03','2026-03-01','2026-03-31',$3)`,
+        [fixture.firmId, fixture.companyId, fixture.viewerId],
+      )).rejects.toMatchObject({ code: '42501' })
+      await client.query('ROLLBACK')
+
+      await client.query('BEGIN')
+      await client.query(
+        'SELECT set_config($1,$2,true)',
+        ['ledgerops.company_context', databaseContext(
+          fixture,
+          fixture.companyId,
+          fixture.ownerId,
+          fixture.ownerSubject,
+        )],
+      )
+      await expect(client.query(
+        `INSERT INTO company_accounting_periods
+         (firm_id,company_id,period_key,period_start,period_end,updated_by)
+         VALUES($1,$2,'2026-03','2026-03-01','2026-03-31',$3)`,
+        [fixture.firmId, fixture.companyId, fixture.bookkeeperId],
+      )).rejects.toMatchObject({ code: '42501' })
+      await client.query('ROLLBACK')
+    } finally {
+      client.release()
+    }
+  })
+
+  it('prevents bookkeepers from changing owner-only ledger settings through direct SQL', async () => {
+    const fixture = await setup()
+    const owner = fixture.actorFor(fixture.ownerId, fixture.ownerSubject)
+    await fixture.service.provisionPeriods(owner, fixture.companyId, '2025-01', '2025-01')
+    const client = await fixture.app.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query(
+        'SELECT set_config($1,$2,true)',
+        ['ledgerops.company_context', databaseContext(
+          fixture,
+          fixture.companyId,
+          fixture.bookkeeperId,
+          fixture.bookkeeperSubject,
+        )],
+      )
+      await expect(client.query(
+        `UPDATE company_ledger_settings
+         SET fiscal_year_start_month=7,updated_by=$3,version=version+1
+         WHERE firm_id=$1 AND company_id=$2`,
+        [fixture.firmId, fixture.companyId, fixture.bookkeeperId],
+      )).rejects.toMatchObject({ code: '42501' })
+      await client.query('ROLLBACK')
+    } finally {
+      client.release()
+    }
+    const settings = await fixture.admin.query(
+      'SELECT fiscal_year_start_month,version FROM company_ledger_settings WHERE firm_id=$1 AND company_id=$2',
+      [fixture.firmId, fixture.companyId],
+    )
+    expect(settings.rows).toEqual([{ fiscal_year_start_month: 1, version: 1 }])
+  })
+
   it('blocks posting through the application database role and prevents that role dropping the lockout', async () => {
     const fixture = await setup()
     const owner = fixture.actorFor(fixture.ownerId, fixture.ownerSubject)
@@ -414,12 +598,28 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
       expectedPeriodVersion: 1,
       lines: lines(fixture.debitAccountId, fixture.creditAccountId),
     })
-    await expect(fixture.app.query(
-      `UPDATE company_journal_entries
-       SET status='posted',posted_by=$4,updated_by=$4,version=version+1
-       WHERE firm_id=$1 AND company_id=$2 AND id=$3`,
-      [fixture.firmId, fixture.companyId, draft.id, fixture.ownerId],
-    )).rejects.toMatchObject({ code: '23514', constraint: 'company_journal_posting_disabled' })
+    const postingAttempt = await fixture.app.connect()
+    try {
+      await postingAttempt.query('BEGIN')
+      await postingAttempt.query(
+        'SELECT set_config($1,$2,true)',
+        ['ledgerops.company_context', databaseContext(
+          fixture,
+          fixture.companyId,
+          fixture.ownerId,
+          fixture.ownerSubject,
+        )],
+      )
+      await expect(postingAttempt.query(
+        `UPDATE company_journal_entries
+         SET status='posted',posted_by=$4,updated_by=$4,version=version+1
+         WHERE firm_id=$1 AND company_id=$2 AND id=$3`,
+        [fixture.firmId, fixture.companyId, draft.id, fixture.ownerId],
+      )).rejects.toMatchObject({ code: '23514', constraint: 'company_journal_posting_disabled' })
+      await postingAttempt.query('ROLLBACK')
+    } finally {
+      postingAttempt.release()
+    }
     await expect(fixture.app.query(
       'ALTER TABLE company_journal_entries DROP CONSTRAINT company_journal_posting_disabled',
     )).rejects.toMatchObject({ code: '42501' })
@@ -433,6 +633,15 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
     const unauditedWrite = await fixture.app.connect()
     try {
       await unauditedWrite.query('BEGIN')
+      await unauditedWrite.query(
+        'SELECT set_config($1,$2,true)',
+        ['ledgerops.company_context', databaseContext(
+          fixture,
+          fixture.companyId,
+          fixture.ownerId,
+          fixture.ownerSubject,
+        )],
+      )
       await unauditedWrite.query(
         `INSERT INTO company_accounting_periods
          (firm_id,company_id,period_key,period_start,period_end,updated_by)

@@ -12,6 +12,11 @@ import {
 } from '../shared/companyLedger.js'
 import { isValidIsoDate } from '../shared/period.js'
 import { SESSION_ABSOLUTE_MS } from './config.js'
+import {
+  COMPANY_LEDGER_CONTEXT_SETTING,
+  companyLedgerContextSecret,
+  createCompanyLedgerContextToken,
+} from './companyLedgerContext.js'
 import { assertCompanyLedgerRuntimeRole } from './companyLedgerDatabase.js'
 import { validateOwnerIdentity } from './ownerMembership.js'
 
@@ -297,9 +302,15 @@ function periodRange(start: string, end: string): string[] {
 
 export class PostgresCompanyLedgerService {
   private readonly pool: pg.Pool
+  private readonly configuredContextSecret?: Buffer
 
-  constructor(databaseUrl: string, private readonly now: () => Date = () => new Date()) {
+  constructor(
+    databaseUrl: string,
+    private readonly now: () => Date = () => new Date(),
+    contextSecret?: Buffer,
+  ) {
     this.pool = new pg.Pool({ connectionString: databaseUrl })
+    this.configuredContextSecret = contextSecret
     this.pool.on('error', () => console.error('[company ledger] idle database connection error; details suppressed.'))
   }
 
@@ -380,7 +391,33 @@ export class PostgresCompanyLedgerService {
     if (write && role === 'client_viewer') {
       throw new CompanyLedgerServiceError('FORBIDDEN', 'Read-only company members cannot change ledger records.')
     }
+    const secret = this.contextSecret()
+    const context = createCompanyLedgerContextToken(identity, companyId, secret, this.now().getTime())
+    await client.query('SELECT set_config($1, $2, true)', [COMPANY_LEDGER_CONTEXT_SETTING, context])
+    const verifiedContext = await client.query<{ claims: Record<string, unknown> | null }>(
+      'SELECT ledgerops_company_context_claims() AS claims',
+    )
+    const claims = verifiedContext.rows[0]?.claims
+    if (claims?.firmId !== identity.firmId
+      || claims.companyId !== companyId
+      || claims.userId !== identity.userId) {
+      throw new CompanyLedgerServiceError(
+        'UNAVAILABLE',
+        'Ledger storage could not verify the signed company context.',
+      )
+    }
     return { ...identity, role }
+  }
+
+  private contextSecret() {
+    try {
+      return this.configuredContextSecret ?? companyLedgerContextSecret()
+    } catch {
+      throw new CompanyLedgerServiceError(
+        'UNAVAILABLE',
+        'Ledger storage requires a configured database-verified company context key.',
+      )
+    }
   }
 
   private async audit(
@@ -420,7 +457,7 @@ export class PostgresCompanyLedgerService {
     const result = await client.query<PeriodRow>(
       `SELECT period_key, period_start, period_end, status, version
        FROM company_accounting_periods
-       WHERE firm_id = $1 AND company_id = $2 AND period_key = $3 ${lock ? 'FOR UPDATE' : ''}`,
+       WHERE firm_id = $1 AND company_id = $2 AND period_key = $3 ${lock ? 'FOR SHARE' : ''}`,
       [actor.firmId, companyId, key],
     )
     return result.rows[0] ? mapPeriod(result.rows[0], actor, companyId) : null
