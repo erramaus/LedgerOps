@@ -5,6 +5,9 @@ on:
     paths:
       - ".github/workflows/postgres-storage-tests.yml"
       - "server/**"
+      - "src/services/accountingWorkspaceApi.ts"
+      - "src/services/accountingWorkspaceProvider.ts"
+      - "src/services/apiClient.ts"
       - "test-support/**"
       - "shared/**"
       - "scripts/**"
@@ -18,6 +21,9 @@ on:
     paths:
       - ".github/workflows/postgres-storage-tests.yml"
       - "server/**"
+      - "src/services/accountingWorkspaceApi.ts"
+      - "src/services/accountingWorkspaceProvider.ts"
+      - "src/services/apiClient.ts"
       - "test-support/**"
       - "shared/**"
       - "scripts/**"

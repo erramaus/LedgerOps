@@ -1,0 +1,57 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createAccountingWorkspaceApiProvider } from './accountingWorkspaceApi'
+import { setCsrfToken } from './apiClient'
+
+const company = 'c0ffee00-0000-4000-8000-000000000001'
+const firm = 'c0ffee00-0000-4000-8000-000000000002'
+const id = 'c0ffee00-0000-4000-8000-000000000003'
+const account = { firmId: firm, companyId: company, id, code: '1000', name: 'Cash', accountClass: 'asset', status: 'active', version: 1 }
+const period = { firmId: firm, companyId: company, key: '2025-01', startDate: '2025-01-01', endDate: '2025-01-31', status: 'open', version: 1 }
+const entry = { firmId: firm, companyId: company, id, periodKey: '2025-01', date: '2025-01-15', memo: 'Test', status: 'draft', version: 1, lines: [], createdAt: '2025-01-01T00:00:00.000Z', updatedAt: '2025-01-01T00:00:00.000Z' }
+const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+afterEach(() => { vi.unstubAllGlobals(); setCsrfToken(null) })
+
+describe('accounting workspace API adapter', () => {
+  it('loads scoped data, follows history cursors and attaches session CSRF to writes', async () => {
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/accounts')) return response({ accounts: [account] })
+      if (url.endsWith('/periods')) return response({ periods: [period] })
+      if (url.includes('/journal-history')) return response({ history: { entries: [entry], nextCursor: url.includes('beforeDate') ? null : { date: entry.date, id } } })
+      if (url.endsWith('/validation')) return response({ valid: true, version: 1 })
+      if (init?.method === 'DELETE') return response({ entry: { id, status: 'deleted', version: 2 } })
+      return response({ entry })
+    })
+    vi.stubGlobal('fetch', fetch)
+    setCsrfToken('session-csrf')
+    const api = createAccountingWorkspaceApiProvider()
+    const data = await api.load(company)
+    expect(data.accounts).toEqual([account])
+    expect((await api.history(company, data.nextCursor!)).nextCursor).toBeNull()
+    expect(await api.validate(company, id)).toEqual({ valid: true, version: 1 })
+    await api.create(company, { date: entry.date, memo: 'Test', expectedPeriodVersion: 1, lines: [] })
+    await api.edit(company, id, { expectedVersion: 1, memo: 'Test', lines: [] })
+    await api.remove(company, id, 1, 'Duplicate')
+    const writes = fetch.mock.calls.filter(([, init]) => init?.method)
+    expect(writes).toHaveLength(3)
+    for (const [, init] of writes) expect(new Headers(init?.headers).get('X-CSRF-Token')).toBe('session-csrf')
+  })
+
+  it.each([[401, 'UNAUTHORIZED'], [403, 'FORBIDDEN'], [409, 'CONFLICT'], [400, 'INVALID'], [503, 'UNAVAILABLE']] as const)(
+    'maps HTTP %s to %s', async (status, code) => {
+      vi.stubGlobal('fetch', vi.fn(async () => response({ error: 'Test failure' }, status)))
+      await expect(createAccountingWorkspaceApiProvider().history(company)).rejects.toMatchObject({ code })
+    },
+  )
+  it('rejects unauthorized company identifiers and cross-company response records', async () => {
+    const fetch = vi.fn(async (url: string) => url.endsWith('/accounts') ? response({ accounts: [{ ...account, companyId: firm }] })
+      : url.endsWith('/periods') ? response({ periods: [period] }) : response({ history: { entries: [], nextCursor: null } }))
+    vi.stubGlobal('fetch', fetch)
+    await expect(createAccountingWorkspaceApiProvider().load('abc-plumbing')).rejects.toMatchObject({ code: 'INVALID' })
+    expect(fetch).not.toHaveBeenCalled()
+    await expect(createAccountingWorkspaceApiProvider().load(company)).rejects.toMatchObject({ code: 'UNAVAILABLE' })
+  })
+  it('reports network failures explicitly', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('test network failure') }))
+    await expect(createAccountingWorkspaceApiProvider().history(company)).rejects.toMatchObject({ code: 'UNAVAILABLE' })
+  })
+})

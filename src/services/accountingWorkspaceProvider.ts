@@ -1,0 +1,113 @@
+import { validateCompanyJournalDraft, type CompanyAccountingPeriod, type CompanyJournalEntry, type CompanyJournalLine, type CompanyLedgerAccount } from '../../shared/companyLedger'
+
+export type DraftLine = { accountId: string; debitCents: number; creditCents: number; memo?: string }
+export type CreateDraft = { date: string; memo: string; expectedPeriodVersion: number; lines: DraftLine[] }
+export type EditDraft = { expectedVersion: number; memo: string; lines: DraftLine[] }
+export type WorkspacePeriod = CompanyAccountingPeriod & { startDate: string; endDate: string }
+export type HistoryCursor = { date: string; id: string }
+export type HistoryPage = { entries: CompanyJournalEntry[]; nextCursor: HistoryCursor | null }
+export type WorkspaceData = { accounts: CompanyLedgerAccount[]; periods: WorkspacePeriod[]; entries: CompanyJournalEntry[]; nextCursor: HistoryCursor | null }
+export type WorkspaceErrorCode = 'UNAUTHORIZED' | 'INVALID' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFLICT' | 'UNAVAILABLE'
+export class WorkspaceError extends Error {
+  constructor(readonly code: WorkspaceErrorCode, message: string) { super(message) }
+}
+
+export interface AccountingWorkspaceProvider {
+  load(companyId: string): Promise<WorkspaceData>
+  create(companyId: string, input: CreateDraft): Promise<CompanyJournalEntry>
+  edit(companyId: string, entryId: string, input: EditDraft): Promise<CompanyJournalEntry>
+  remove(companyId: string, entryId: string, expectedVersion: number, reason: string): Promise<void>
+  validate(companyId: string, entryId: string): Promise<{ valid: true; version: number }>
+  history(companyId: string, before?: HistoryCursor): Promise<HistoryPage>
+}
+
+const companyIds = ['abc-plumbing', 'green-leaf-landscaping', 'smith-construction', 'johnson-dental', 'acme-consulting']
+const firmId = 'fictional-development-firm'
+const clone = <T>(value: T): T => structuredClone(value)
+
+function createCompany(companyId: string): WorkspaceData {
+  const scope = { firmId, companyId }
+  const accounts: CompanyLedgerAccount[] = [
+    { ...scope, id: `${companyId}-cash`, code: '1000', name: 'Cash', accountClass: 'asset', status: 'active', version: 1 },
+    { ...scope, id: `${companyId}-revenue`, code: '4000', name: 'Service revenue', accountClass: 'income', status: 'active', version: 1 },
+    { ...scope, id: `${companyId}-expense`, code: '6000', name: 'Office expense', accountClass: 'expense', status: 'active', version: 1 },
+    { ...scope, id: `${companyId}-inactive`, code: '6999', name: 'Archived expense', accountClass: 'expense', status: 'inactive', version: 1 },
+  ]
+  const now = new Date()
+  const periods: WorkspacePeriod[] = [-2, -1, 0, 1, 2].map((offset) => {
+    const date = new Date(Date.UTC(now.getFullYear(), now.getMonth() + offset, 1))
+    const key = date.toISOString().slice(0, 7)
+    const end = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).toISOString().slice(0, 10)
+    return { ...scope, key, startDate: `${key}-01`, endDate: end, status: offset === -2 ? 'locked' : offset === -1 ? 'closed' : 'open', version: 1 }
+  })
+  return { accounts, periods, entries: [], nextCursor: null }
+}
+
+export function createFictionalWorkspaceProvider(): AccountingWorkspaceProvider {
+  const companies = new Map<string, WorkspaceData>()
+  const deleted = new Map<string, Array<{ entry: CompanyJournalEntry; reason: string }>>()
+  const dataFor = (id: string) => {
+    if (!companyIds.includes(id)) throw new WorkspaceError('FORBIDDEN', 'This fictional company is not available.')
+    let data = companies.get(id)
+    if (!data) { data = createCompany(id); companies.set(id, data) }
+    return data
+  }
+  const existing = (data: WorkspaceData, id: string, version: number) => {
+    const entry = data.entries.find((item) => item.id === id)
+    if (!entry || entry.status !== 'draft') throw new WorkspaceError('NOT_FOUND', 'This draft no longer exists.')
+    if (entry.version !== version) throw new WorkspaceError('CONFLICT', 'This draft changed. Reload before saving.')
+    const period = data.periods.find((item) => item.key === entry.periodKey)
+    if (!period || period.status !== 'open') throw new WorkspaceError('CONFLICT', 'This accounting period is not open.')
+    return entry
+  }
+  const check = (data: WorkspaceData, entry: CompanyJournalEntry) => {
+    if (entry.lines.length > 200) throw new WorkspaceError('INVALID', 'A journal may contain at most 200 lines.')
+    const result = validateCompanyJournalDraft({ ...entry, version: 1 }, {
+      firmId, companyId: entry.companyId, accounts: data.accounts, periods: data.periods, entries: [], transactionReferences: [],
+    })
+    if (!result.ok) throw new WorkspaceError(result.code, result.message)
+  }
+  const linesFor = (companyId: string, entryId: string, lines: DraftLine[]): CompanyJournalLine[] =>
+    lines.map((line) => ({ firmId, companyId, entryId, id: crypto.randomUUID(), accountId: line.accountId, debitCents: line.debitCents, creditCents: line.creditCents, memo: line.memo ?? '' }))
+  return {
+    async load(companyId) { return clone(dataFor(companyId)) },
+    async history(companyId) { return { entries: clone(dataFor(companyId).entries), nextCursor: null } },
+    async validate(companyId, entryId) {
+      const data = dataFor(companyId)
+      const entry = data.entries.find((item) => item.id === entryId)
+      if (!entry || entry.status !== 'draft') throw new WorkspaceError('NOT_FOUND', 'This draft no longer exists.')
+      check(data, entry)
+      return { valid: true, version: entry.version }
+    },
+    async create(companyId, input) {
+      const data = dataFor(companyId)
+      const period = data.periods.find((item) => item.key === input.date.slice(0, 7))
+      if (!period || period.version !== input.expectedPeriodVersion || period.status !== 'open') throw new WorkspaceError('CONFLICT', 'The accounting period is unavailable or changed.')
+      const id = crypto.randomUUID()
+      const now = new Date().toISOString()
+      const entry: CompanyJournalEntry = { firmId, companyId, id, date: input.date, periodKey: period.key, memo: input.memo, status: 'draft', version: 1, lines: linesFor(companyId, id, input.lines), createdAt: now, updatedAt: now }
+      check(data, entry)
+      data.entries.unshift(entry)
+      return clone(entry)
+    },
+    async edit(companyId, entryId, input) {
+      const data = dataFor(companyId)
+      const entry = existing(data, entryId, input.expectedVersion)
+      const updated = { ...entry, memo: input.memo, lines: linesFor(companyId, entry.id, input.lines), version: entry.version + 1, updatedAt: new Date().toISOString() }
+      check(data, updated)
+      data.entries[data.entries.indexOf(entry)] = updated
+      return clone(updated)
+    },
+    async remove(companyId, entryId, expectedVersion, reason) {
+      if (!reason.trim() || reason.length > 2000) throw new WorkspaceError('INVALID', 'Provide a reason for deleting this draft.')
+      const data = dataFor(companyId)
+      const entry = existing(data, entryId, expectedVersion)
+      const archive = deleted.get(companyId) ?? []
+      archive.push({ entry: clone(entry), reason: reason.trim() })
+      deleted.set(companyId, archive)
+      data.entries.splice(data.entries.indexOf(entry), 1)
+    },
+  }
+}
+
+export const fictionalWorkspaceProvider = createFictionalWorkspaceProvider()

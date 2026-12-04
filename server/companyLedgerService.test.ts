@@ -1,6 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import pg from 'pg'
-import { afterEach, describe, expect, it } from 'vitest'
+import express from 'express'
+import session from 'express-session'
+import request from 'supertest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createAccountingWorkspaceApiProvider } from '../src/services/accountingWorkspaceApi.js'
+import { setCsrfToken } from '../src/services/apiClient.js'
 import {
   companyLedgerActorFromSession,
   CompanyLedgerServiceError,
@@ -12,6 +17,7 @@ import {
   createCompanyLedgerContextToken,
 } from './companyLedgerContext.js'
 import { runMigrations } from './migrations.js'
+import { createCompanyLedgerApiRouter } from './companyLedgerApi.js'
 import { createIsolatedSchema, decideFromEnvironment, type IsolatedSchema } from './testDatabase.js'
 
 const database = decideFromEnvironment()
@@ -273,6 +279,107 @@ describe('company ledger service input validation', () => {
 })
 
 describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
+  it('persists authenticated API drafts with authorization, CSRF, audit and revocation', async () => {
+    const fixture = await setup()
+    const owner = fixture.actorFor(fixture.ownerId, fixture.ownerSubject)
+    await fixture.service.provisionPeriods(owner, fixture.companyId, '2025-01', '2025-01')
+    const app = express()
+    app.use(express.json())
+    app.use(session({ secret: 'fictional-test-session-secret-only', resave: false, saveUninitialized: false }))
+    app.get('/test-login', (req, res) => {
+      req.session.user = { sub: fixture.ownerSubject, email: 'fictional@example.invalid' }
+      req.session.ownerIdentity = { issuer: fixture.issuer, firmId: fixture.firmId, userId: fixture.ownerId }
+      req.session.authenticatedAt = Date.now()
+      req.session.csrfToken = 'fictional-csrf-token'
+      res.sendStatus(204)
+    })
+    app.get('/test-expire', (req, res) => { req.session.authenticatedAt = 1; res.sendStatus(204) })
+    app.use('/api/ledger', createCompanyLedgerApiRouter(fixture.service, { appOrigin: 'http://localhost:5173' }))
+    const agent = request.agent(app)
+    const base = `/api/ledger/${fixture.companyId}`
+    await agent.get(`${base}/accounts`).expect(401)
+    const login = await agent.get('/test-login').expect(204)
+    const payload = { date: '2025-01-15', memo: 'Fictional API draft', expectedPeriodVersion: 1, lines: lines(fixture.debitAccountId, fixture.creditAccountId) }
+    await agent.post(`${base}/journal-drafts`).send(payload).expect(403)
+    const csrf = { 'X-CSRF-Token': 'fictional-csrf-token' }
+    await agent.post(`${base}/journal-drafts`).set('X-CSRF-Token', 'invalid-token').send(payload).expect(403)
+    await agent.post(`${base}/journal-drafts`).set(csrf).send({ ...payload, lines: [{ ...payload.lines[0], debitCents: 2 }, payload.lines[1]] }).expect(400)
+    const created = await agent.post(`${base}/journal-drafts`).set(csrf).send(payload).expect(201)
+    const id = created.body.entry.id as string
+    await agent.get(`${base}/journal-drafts/${id}/validation`).expect(200)
+    await agent.get(`${base}/journal-history`).expect(200).expect((res) => {
+      expect(res.body.history.entries).toMatchObject([{ id, memo: 'Fictional API draft' }])
+    })
+    const cookieHeader = login.headers['set-cookie']
+    if (!Array.isArray(cookieHeader) || typeof cookieHeader[0] !== 'string') throw new Error('Test login did not issue a session cookie.')
+    const cookie = cookieHeader[0].split(';')[0]
+    const server = await new Promise<import('node:http').Server>((resolve, reject) => {
+      const listening = app.listen(0, '127.0.0.1', () => resolve(listening))
+      listening.once('error', reject)
+    })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Test server did not bind a TCP port.')
+    const actualFetch = globalThis.fetch
+    try {
+      vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+        const headers = new Headers(init?.headers)
+        headers.set('Cookie', cookie)
+        return actualFetch(`http://127.0.0.1:${address.port}${input}`, { ...init, headers })
+      })
+      setCsrfToken('fictional-csrf-token')
+      const provider = createAccountingWorkspaceApiProvider()
+      expect((await provider.load(fixture.companyId)).entries).toMatchObject([{ id, memo: 'Fictional API draft' }])
+      expect(await provider.validate(fixture.companyId, id)).toEqual({ valid: true, version: 1 })
+      expect((await createAccountingWorkspaceApiProvider().load(fixture.companyId)).entries).toMatchObject([{ id }])
+      const viaProvider = await provider.create(fixture.companyId, { ...payload, memo: 'Provider draft' })
+      expect((await createAccountingWorkspaceApiProvider().load(fixture.companyId)).entries).toEqual(expect.arrayContaining([expect.objectContaining({ id: viaProvider.id })]))
+      const edited = await provider.edit(fixture.companyId, viaProvider.id, { expectedVersion: 1, memo: 'Provider edit', lines: payload.lines })
+      expect(edited.version).toBe(2)
+      expect((await createAccountingWorkspaceApiProvider().load(fixture.companyId)).entries)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ id: viaProvider.id, memo: 'Provider edit', version: 2 })]))
+      await expect(provider.edit(fixture.companyId, viaProvider.id, { expectedVersion: 1, memo: 'Stale provider edit', lines: payload.lines })).rejects.toMatchObject({ code: 'CONFLICT' })
+      const providerAudits = await fixture.admin.query(
+        `SELECT action FROM company_ledger_audit WHERE record_type='journal-entry' AND record_id=$1 ORDER BY resulting_version`, [viaProvider.id],
+      )
+      expect(providerAudits.rows.map((row) => row.action)).toEqual(['journal.draft', 'journal.update'])
+      await provider.remove(fixture.companyId, viaProvider.id, 2, 'Fictional cleanup')
+    } finally {
+      setCsrfToken(null)
+      vi.unstubAllGlobals()
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
+    }
+    const postingAttempt = await fixture.app.connect()
+    try {
+      await postingAttempt.query('BEGIN')
+      await postingAttempt.query('SELECT set_config($1,$2,true)', [
+        COMPANY_LEDGER_CONTEXT_SETTING,
+        databaseContext(fixture, fixture.companyId, fixture.ownerId, fixture.ownerSubject),
+      ])
+      await expect(postingAttempt.query(
+        `UPDATE company_journal_entries SET status='posted',posted_by=$4,updated_by=$4,version=version+1
+         WHERE firm_id=$1 AND company_id=$2 AND id=$3`,
+        [fixture.firmId, fixture.companyId, id, fixture.ownerId],
+      )).rejects.toMatchObject({ code: '23514', constraint: 'company_journal_posting_disabled' })
+    } finally {
+      await postingAttempt.query('ROLLBACK')
+      postingAttempt.release()
+    }
+    await agent.get('/test-expire').expect(204)
+    await agent.get(`${base}/accounts`).expect(401)
+    await agent.get('/test-login').expect(204)
+    await agent.get(`/api/ledger/${randomUUID()}/accounts`).expect(403)
+    await agent.patch(`${base}/journal-drafts/${id}`).set(csrf)
+      .send({ expectedVersion: 1, memo: 'Updated fictional API draft', lines: payload.lines }).expect(200)
+    await agent.patch(`${base}/journal-drafts/${id}`).set(csrf)
+      .send({ expectedVersion: 1, memo: 'Stale', lines: payload.lines }).expect(409)
+    await agent.delete(`${base}/journal-drafts/${id}`).set(csrf).send({ expectedVersion: 2, reason: 'Fictional cleanup' }).expect(200)
+    const audits = await fixture.admin.query(
+      `SELECT action FROM company_ledger_audit WHERE record_type='journal-entry' AND record_id=$1 ORDER BY resulting_version`, [id],
+    )
+    expect(audits.rows.map((row) => row.action)).toEqual(['journal.draft', 'journal.update', 'journal.delete'])
+    await fixture.admin.query("UPDATE client_memberships SET status='revoked' WHERE firm_id=$1 AND client_id=$2 AND user_id=$3", [fixture.firmId, fixture.companyId, fixture.ownerId])
+    await agent.get(`${base}/accounts`).expect(403)
+  })
   it('grants read-only access without write permission', async () => {
     const fixture = await setup()
     const viewer = fixture.actorFor(fixture.viewerId, fixture.viewerSubject)
