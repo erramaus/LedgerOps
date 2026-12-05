@@ -54,4 +54,13 @@ describe('accounting workspace API adapter', () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('test network failure') }))
     await expect(createAccountingWorkspaceApiProvider().history(company)).rejects.toMatchObject({ code: 'UNAVAILABLE' })
   })
+  it('validates journal audit responses before displaying them', async () => {
+    const audit = { id, recordId: id, actorId: firm, action: 'journal.delete', memo: 'Test', reason: 'Duplicate',
+      previousVersion: 1, resultingVersion: 2, createdAt: '2025-01-01T00:00:00.000Z' }
+    vi.stubGlobal('fetch', vi.fn(async () => response({ events: [audit] })))
+    const api = createAccountingWorkspaceApiProvider()
+    await expect(api.audit!(company)).resolves.toEqual([audit])
+    vi.stubGlobal('fetch', vi.fn(async () => response({ events: [{ ...audit, actorId: 'invalid' }] })))
+    await expect(api.audit!(company)).rejects.toMatchObject({ code: 'UNAVAILABLE' })
+  })
 })

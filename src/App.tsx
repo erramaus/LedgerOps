@@ -136,6 +136,7 @@ import {
 } from "./services/clientPortal";
 import { ReconcileClientPicker, ReconcileWorkspace, type ReconAccount } from "./Reconciliation";
 import { AccountantTools } from "./AccountantTools";
+import { AccountingWorkspaceSelector } from "./AccountingWorkspaceSelector";
 import { demoReconSources } from "./data/demoReconciliation";
 import { DEMO_RECONCILIATION_ACCOUNTS, demoEarlierRegister } from "../shared/demoBooks";
 import { ADDITIONAL_DEMO_CLIENT_IDS, getAdditionalDemoCompany } from "../shared/demoCompanyBooks";
@@ -182,6 +183,7 @@ import { lastCompleteMonth, monthLabel, periodEnd, type Period } from "../shared
 
 // The demo books run from May to August 2026; August is the month the live demo transactions belong to.
 const DEMO_DEFAULT_PERIOD: Period = { year: 2026, month: 8 };
+const accountingWorkspaceEnabled = typeof __LEDGEROPS_ACCOUNTING_DEV__ !== "undefined" && __LEDGEROPS_ACCOUNTING_DEV__;
 
 function requestWritesAvailable() {
   window.alert("Client request creation is temporarily unavailable while server-backed editing is being connected. No request was saved.");
@@ -211,6 +213,7 @@ type View =
   | "Reports"
   | "Month End"
   | "Client Requests"
+  | "Accounting Workspace"
   | "Settings";
 type TransactionSource = "demo" | "quickbooks";
 type AccountSource = "demo" | "quickbooks";
@@ -1744,6 +1747,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
               </button>
             );
           })}
+          {accountingWorkspaceEnabled && <button className={`nav-item ${view === "Accounting Workspace" ? "active" : ""}`} onClick={() => setView("Accounting Workspace")}><span className="nav-icon" aria-hidden="true">▤</span>Accounting Workspace</button>}
         </nav>
         <div className="sidebar-footer">
           <div className="avatar">{(user.name || user.email).trim().slice(0, 2).toUpperCase()}</div>
@@ -1798,6 +1802,9 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
             onOpenDetailed={() => selectClient(demoClient)}
             onBack={() => setView("Dashboard")}
           />
+        ) : view === "Accounting Workspace" && accountingWorkspaceEnabled ? (
+          source !== "demo" ? <div className="data-state-message">The fictional accounting workspace is unavailable in QuickBooks Sandbox. Switch to Demo Data to choose a fictional company.</div>
+          : <AccountingWorkspaceSelector company={activeClient} devBypass={devBypass} />
         ) : view === "Dashboard" ? (
           <Dashboard
             client={activeClient}

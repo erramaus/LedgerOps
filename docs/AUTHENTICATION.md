@@ -39,6 +39,10 @@ The session table (`user_sessions`) is created automatically on first start.
 
 ## Local development
 
+For the isolated fictional PostgreSQL accounting workspace with a real local
+Keycloak login, use [the accounting development guide](./ACCOUNTING_WORKSPACE_DEVELOPMENT.md).
+That server does not allow the demo bypass or connect to QuickBooks.
+
 Create a provider application with callback `http://localhost:5173/api/auth/callback`, set the variables above in `.env` with `FRONTEND_URL=http://localhost:5173`, provision the owner as described below, and run `npm run dev:all`. Without `DATABASE_URL`, development uses in-memory session and firm stores; no owner is provisioned there, so real OIDC sign-in is unavailable after restart. The local demo bypass below remains available.
 
 ## Explicit owner provisioning

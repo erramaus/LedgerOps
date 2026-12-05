@@ -88,6 +88,7 @@ export type CompanyLedgerApiService = Pick<
   | 'validateJournalDraft'
   | 'softDeleteJournalDraft'
   | 'readJournalHistory'
+  | 'readJournalAudit'
 >
 
 /**
@@ -266,6 +267,11 @@ export function createCompanyLedgerApiRouter(
       before = { date: beforeDate, id: beforeId }
     }
     response.json({ history: await service.readJournalHistory(actor, id, { limit, before }) })
+  }))
+
+  router.get('/:companyId/journal-audit', endpoint(async (request, response, actor) => {
+    const id = companyId(request, response)
+    if (id) response.json({ events: await service.readJournalAudit(actor, id) })
   }))
 
   return router

@@ -23,9 +23,11 @@ protected database key. It prints only a redacted pass/fail result. It does not
 run migrations or verify external deployment secrets. Do not point it at a
 production database for this local development procedure.
 
-The API router remains unmounted from `server/app.ts`; no production route or
-UI can reach it. The verifier is a prerequisite, not permission to mount routes
-or enable posting.
+The normal production server does not mount the API router, and production UI
+builds cannot reach the local connected workspace. The separate localhost
+development server can mount it only after its startup role and signing-key
+checks; see [the accounting development guide](./ACCOUNTING_WORKSPACE_DEVELOPMENT.md).
+The verifier is not permission to mount production routes or enable posting.
 
 ## Disposable PostgreSQL role setup
 
@@ -128,7 +130,7 @@ verified on every RLS policy evaluation.
 
 ## Safe next gate
 
-Keep the API router disconnected. Before considering route mounting, separately
+Keep the API router disconnected from production. Before considering production route mounting, separately
 verify the intended external runtime credential and matching context key
 through an authorized read-only process, and complete a security review.
 Posting, QuickBooks integration, and offline synchronization remain disabled.

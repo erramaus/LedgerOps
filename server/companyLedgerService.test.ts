@@ -343,6 +343,8 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
       )
       expect(providerAudits.rows.map((row) => row.action)).toEqual(['journal.draft', 'journal.update'])
       await provider.remove(fixture.companyId, viaProvider.id, 2, 'Fictional cleanup')
+      expect((await provider.audit!(fixture.companyId)).filter((event) => event.recordId === viaProvider.id)
+        .map((event) => event.action)).toEqual(['journal.delete', 'journal.update', 'journal.draft'])
     } finally {
       setCsrfToken(null)
       vi.unstubAllGlobals()
@@ -379,6 +381,7 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
     expect(audits.rows.map((row) => row.action)).toEqual(['journal.draft', 'journal.update', 'journal.delete'])
     await fixture.admin.query("UPDATE client_memberships SET status='revoked' WHERE firm_id=$1 AND client_id=$2 AND user_id=$3", [fixture.firmId, fixture.companyId, fixture.ownerId])
     await agent.get(`${base}/accounts`).expect(403)
+    await agent.get(`${base}/journal-audit`).expect(403)
   })
   it('grants read-only access without write permission', async () => {
     const fixture = await setup()

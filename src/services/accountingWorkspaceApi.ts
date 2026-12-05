@@ -68,6 +68,16 @@ export function createAccountingWorkspaceApiProvider(): AccountingWorkspaceProvi
       return { accounts: accounts.accounts, periods: periods.periods, entries: page.entries, nextCursor: page.nextCursor }
     },
     history,
+    async audit(companyId) {
+      const result = await request(`${path(companyId)}/journal-audit`)
+      if (!object(result) || !Array.isArray(result.events) || !result.events.every((item: unknown) =>
+        object(item) && string(item.id) && uuid.test(item.id) && string(item.recordId) && uuid.test(item.recordId)
+        && string(item.actorId) && uuid.test(item.actorId) && string(item.action)
+        && (item.memo === null || string(item.memo)) && (item.reason === null || string(item.reason))
+        && (item.previousVersion === null || version(item.previousVersion))
+        && version(item.resultingVersion) && string(item.createdAt))) throw malformed()
+      return result.events
+    },
     async create(companyId, input) {
       const result = await request(`${path(companyId)}/journal-drafts`, json('POST', input))
       if (!object(result) || !entry(result.entry, companyId)) throw malformed()

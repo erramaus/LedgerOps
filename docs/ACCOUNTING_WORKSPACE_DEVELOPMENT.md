@@ -1,0 +1,160 @@
+# Development accounting workspace
+
+This development-only workspace has two separate sources:
+
+- **Fictional Preview** is in memory. It does not survive a reload, and its
+  history is not a durable audit trail.
+- **Connected PostgreSQL** uses a separate local database and a real local
+  Keycloak OIDC login. Journal drafts and audit events persist. Only fictional
+  data is permitted. Posting is disabled and QuickBooks is not connected.
+
+## Start the connected development environment
+
+Requirements: Windows, Node.js and installed project dependencies, Docker
+Desktop with a **local** daemon, the `postgres:18` container
+`ledgerops-pg18-test` bound to `127.0.0.1:55432`, and the separate database
+`ledgerops_workspace_dev`. Ports 3001, 5173 and 18080 must be free. Do not set
+`DATABASE_URL` or production/deployment variables in the terminal. The
+Keycloak image `quay.io/keycloak/keycloak:26.3.5` must be available locally;
+if needed, pull it with `docker pull quay.io/keycloak/keycloak:26.3.5`.
+
+From a PowerShell terminal at the repository root:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\start-local-accounting.ps1
+```
+
+Enter a password of at least 12 characters at the hidden prompt. The launcher
+sets that password for the fictional user `ledgerops.dev` each time it starts.
+Open <http://localhost:5173/LedgerOps/>, sign in with that username and the
+password just entered, choose **Accounting Workspace**, then select
+**Connected PostgreSQL**. The company is the provisioned fictional company,
+not the company selected in the Demo Data toolbar. To use the in-memory
+preview, select **Fictional Preview** and choose a demo company in the toolbar.
+
+The launcher creates and verifies a dedicated restricted runtime role, applies
+the existing migrations, and provisions a fictional owner, company, accounts,
+periods and signed context in the workspace database on first setup. It refuses
+an unrelated firm or role and never deletes existing databases. Later starts
+do not reset ledger records or restore revoked memberships. The seeded open
+periods span 12 months before through 24 months after initial setup; dates
+outside that range require separate administrative provisioning.
+
+Local generated development credentials and the Keycloak realm import are
+stored outside Git under `%LOCALAPPDATA%\LedgerOps\accounting-dev`. The
+Keycloak database is in the named Docker volume
+`ledgerops-local-keycloak-data`; do not share these files or use them for real
+accounts. Protect your Windows profile and do not paste secret values into
+logs. Keycloak, PostgreSQL, Vite and the isolated API bind to loopback only.
+The development server rejects missing real sessions and does not permit the
+demo auth bypass. The normal production server never mounts its ledger routes.
+
+Use Ctrl+C to stop the two application processes. The named PostgreSQL and
+Keycloak containers remain available for the next start. Stopping either
+container does not remove its volume. The connected Journal History displays
+up to the latest 100 journal audit events, including soft-deletion reasons.
+
+The flag is read at Vite startup. It enables the interface only for a Vite
+development server in development or E2E mode with `NODE_ENV=development`.
+Builds and preview servers cannot enable it, even when the flag is set.
+QuickBooks mode never displays the fictional records.
+
+## Real connected browser verification
+
+With ports 3001 and 5173 free, the following prompts for the same fictional
+user password and runs the actual Keycloak and PostgreSQL browser workflow,
+including an API server restart. It creates and then soft-deletes only its
+own uniquely named test draft; its audit events remain.
+
+```powershell
+$secure = Read-Host 'Local fictional user password (at least 12 characters)' -AsSecureString
+$bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+try {
+  $env:LEDGEROPS_LOCAL_USER_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+  node --import tsx scripts\verify-local-accounting.ts
+} finally {
+  Remove-Item Env:LEDGEROPS_LOCAL_USER_PASSWORD -ErrorAction SilentlyContinue
+  [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+}
+```
+
+## API provider testing and integration limits
+
+Run `npm.cmd run test:e2e`; Playwright explicitly enables this flag for its
+isolated test server. See [BROWSER_TESTING.md](./BROWSER_TESTING.md) for ports
+and browser configuration. The API provider is exercised by an E2E-only fixture
+with fictional mocked responses, and by a dedicated test Express app mounting
+the existing router against a disposable PostgreSQL schema. The E2E fixture
+is not a production route or a real OIDC login. The fixture's provider switch
+checks that bypass sessions are rejected and demo
+company identifiers are not sent as ledger company identifiers. It does not
+provide an interactive database-backed application.
+
+To run the required database integration test, provide a disposable local
+PostgreSQL database named with `test` as a separate name component and an
+administrator able to create and drop isolated schemas and temporary roles.
+Do not use the application database, a hosted database, or real financial
+records. The URL must pass the existing loopback-only test database safety
+check. The test guard also rejects targets matching `DATABASE_URL`,
+`LEDGEROPS_LEDGER_DATABASE_URL`, or `LEDGEROPS_LEDGER_MIGRATION_DATABASE_URL`,
+including loopback hostname aliases. Use a separate database whose name does
+not include `test` for persistent workspace records. Set
+`LEDGEROPS_TEST_DATABASE_URL` through a secure local environment
+mechanism, without pasting credentials into shared logs or documentation, then:
+
+```powershell
+$env:LEDGEROPS_REQUIRE_POSTGRES = 'true'
+npx.cmd vitest run server\companyLedgerService.test.ts --no-file-parallelism
+Remove-Item Env:LEDGEROPS_REQUIRE_POSTGRES
+```
+
+### Example: disposable PostgreSQL 18 with local Docker Desktop
+
+This example runs **the automated integration test**, not an interactive
+connected workspace. Install and start Docker Desktop with a local Docker
+daemon; do not use a remote or shared Docker host. In a fresh VS Code
+PowerShell terminal, confirm that port 55432 is free and the container name
+below is not already in use. Do not configure production credentials or data.
+The password is generated solely for this disposable test container.
+
+```powershell
+if ($env:DATABASE_URL -or $env:POSTGRES_PASSWORD) {
+  throw 'Use a fresh terminal without DATABASE_URL or POSTGRES_PASSWORD.'
+}
+$env:POSTGRES_PASSWORD = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+docker run -d --name ledgerops-workspace-test-pg `
+  -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD `
+  -e POSTGRES_USER=postgres -e POSTGRES_DB=ledgerops_test postgres:18-alpine
+if ($LASTEXITCODE -ne 0) { throw 'Could not start the disposable PostgreSQL container.' }
+docker exec ledgerops-workspace-test-pg pg_isready -U postgres -d ledgerops_test
+```
+
+If PostgreSQL is not ready yet, repeat the last command until it succeeds.
+Then run:
+
+```powershell
+$env:LEDGEROPS_TEST_DATABASE_URL = 'postgresql://postgres:' + $env:POSTGRES_PASSWORD + '@127.0.0.1:55432/ledgerops_test'
+$env:LEDGEROPS_REQUIRE_POSTGRES = 'true'
+npx.cmd vitest run server\companyLedgerService.test.ts --no-file-parallelism
+```
+
+The test creates and removes its own isolated schema and temporary database
+roles. Check the test result before stopping the container. When finished,
+the following commands remove **only this named disposable container**, its
+test data, and the temporary variables from this terminal:
+
+```powershell
+docker stop ledgerops-workspace-test-pg
+docker rm -v ledgerops-workspace-test-pg
+Remove-Item Env:POSTGRES_PASSWORD, Env:LEDGEROPS_TEST_DATABASE_URL, Env:LEDGEROPS_REQUIRE_POSTGRES
+```
+
+The test uses a simulated fictional authenticated server session, the restricted runtime
+role, RLS, and actual API calls; it verifies persistence across provider
+instances, CSRF, audit, version conflicts, company isolation and revocation.
+It is required by the PostgreSQL CI no-skip gate. The fixture identity is not
+an OIDC authentication ceremony, and a passing test does not verify external
+credentials. The PostgreSQL 18 workflow also checks the posting lockout.
+
+The E2E-only mock fixture is separate from the local connected application.
+Neither it nor the local development server authorizes a production deployment.

@@ -81,6 +81,18 @@ export type JournalHistoryCursor = {
   id: string
 }
 
+export type CompanyLedgerAuditEvent = {
+  id: string
+  recordId: string
+  actorId: string
+  action: string
+  memo: string | null
+  reason: string | null
+  previousVersion: number | null
+  resultingVersion: number
+  createdAt: string
+}
+
 type AuthorizedActor = ActorIdentity & { role: 'owner' | 'bookkeeper' | 'client_viewer' }
 type AccountRow = {
   id: string
@@ -895,6 +907,41 @@ export class PostgresCompanyLedgerService {
         entries,
         nextCursor: hasMore && last ? { date: last.date, id: last.id } : null,
       }
+    })
+  }
+
+  async readJournalAudit(actor: CompanyLedgerActor, companyId: string): Promise<CompanyLedgerAuditEvent[]> {
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, false)
+      const result = await client.query<{
+        id: string
+        record_id: string
+        actor_id: string
+        action: string
+        memo: string | null
+        reason: string | null
+        previous_version: number | null
+        resulting_version: number
+        created_at: Date
+      }>(
+        `SELECT id, record_id, actor_id, action, COALESCE(details->>'memo', details #>> '{current,memo}') AS memo,
+                details->>'reason' AS reason, previous_version, resulting_version, created_at
+         FROM company_ledger_audit
+         WHERE firm_id = $1 AND company_id = $2 AND record_type = 'journal-entry'
+         ORDER BY created_at DESC, id DESC LIMIT 100`,
+        [identity.firmId, companyId],
+      )
+      return result.rows.map((row) => ({
+        id: row.id,
+        recordId: row.record_id,
+        actorId: row.actor_id,
+        action: row.action,
+        memo: row.memo,
+        reason: row.reason,
+        previousVersion: row.previous_version,
+        resultingVersion: row.resulting_version,
+        createdAt: row.created_at.toISOString(),
+      }))
     })
   }
 }

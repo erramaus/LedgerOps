@@ -3,11 +3,30 @@ import type { AuthProvider } from './authProvider.js'
 import type { OidcSettings } from './config.js'
 
 export function createOidcProvider(settings: OidcSettings): AuthProvider {
+  return oidcProvider(settings, false)
+}
+
+export function createLocalOidcProvider(settings: OidcSettings): AuthProvider {
+  const issuer = new URL(settings.issuerUrl)
+  const redirect = new URL(settings.redirectUri)
+  if (process.env.NODE_ENV !== 'development'
+    || issuer.protocol !== 'http:' || issuer.hostname !== 'localhost'
+    || redirect.protocol !== 'http:' || redirect.hostname !== 'localhost'
+    || ['CI', 'GITHUB_ACTIONS', 'RENDER', 'RENDER_SERVICE_ID', 'RENDER_EXTERNAL_URL'].some((name) => process.env[name])) {
+    throw new Error('Local HTTP OIDC is restricted to localhost development.')
+  }
+  return oidcProvider(settings, true)
+}
+
+function oidcProvider(settings: OidcSettings, localHttp: boolean): AuthProvider {
   let discovered: Promise<client.Configuration> | undefined
 
   // Discovery is lazy so a temporarily unreachable IdP does not stop the server from starting.
   const getConfiguration = () => {
-    discovered ??= client.discovery(new URL(settings.issuerUrl), settings.clientId, settings.clientSecret).catch((error) => {
+    discovered ??= client.discovery(
+      new URL(settings.issuerUrl), settings.clientId, settings.clientSecret, undefined,
+      localHttp ? { execute: [client.allowInsecureRequests] } : undefined,
+    ).catch((error) => {
       discovered = undefined
       throw error
     })

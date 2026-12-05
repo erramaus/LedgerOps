@@ -41,6 +41,8 @@ import type { QuickBooksReportKey } from './quickbooks.js'
 import { isValidIsoDate } from '../shared/period.js'
 import type { FirmStore } from './firmStore.js'
 import { resolveOwnerMembership } from './ownerMembership.js'
+import { createCompanyLedgerApiRouter, type CompanyLedgerApiService } from './companyLedgerApi.js'
+import { companyLedgerActorFromSession, CompanyLedgerServiceError } from './companyLedgerService.js'
 
 const REPORT_KEYS: QuickBooksReportKey[] = ['profit-loss', 'balance-sheet', 'cash-flow', 'trial-balance', 'general-ledger', 'ar-aging', 'ap-aging']
 
@@ -76,6 +78,7 @@ export type AppDependencies = {
   clientRequestStore?: ClientRequestStore
   firmClientRequestStore?: FirmClientRequestStore
   companyManagementStore?: CompanyManagementStore
+  localLedger?: { service: CompanyLedgerApiService; companyId: string }
   now?: () => number
 }
 
@@ -104,6 +107,9 @@ export function createApp(dependencies: AppDependencies) {
   const cookieOptions = { httpOnly: true, secure: config.production, sameSite: 'lax' as const, path: '/' }
   const devBypass =
     config.devBypassAuth === true && !config.production && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(config.appOrigin)
+  if (dependencies.localLedger && (config.production || process.env.NODE_ENV === 'production' || devBypass || !/^http:\/\/localhost(:\d+)?$/.test(config.appOrigin))) {
+    throw new Error('The local ledger requires a localhost development server without authentication bypass.')
+  }
   const bypassSecret = config.sessionSecret ?? crypto.randomBytes(32).toString('hex')
   const app = express()
 
@@ -186,8 +192,9 @@ export function createApp(dependencies: AppDependencies) {
     next()
   }
 
+  const landingPath = dependencies.localLedger ? '/LedgerOps/' : '/'
   const redirectWithError = (response: Response, parameter: string, value: string) =>
-    response.redirect(`${config.appOrigin}/?${parameter}=${value}`)
+    response.redirect(`${config.appOrigin}${landingPath}?${parameter}=${value}`)
 
   // --- Public routes ---------------------------------------------------------------------------
 
@@ -271,7 +278,7 @@ export function createApp(dependencies: AppDependencies) {
       request.session.authenticatedAt = now()
       request.session.csrfToken = crypto.randomBytes(32).toString('hex')
       await saveSession(request)
-      response.redirect(`${config.appOrigin}/`)
+      response.redirect(`${config.appOrigin}${landingPath}`)
     } catch {
       console.error('[auth] sign-in failed; identity and database details suppressed.')
       redirectWithError(response, 'auth_error', 'sign_in_failed')
@@ -338,6 +345,23 @@ export function createApp(dependencies: AppDependencies) {
   app.use('/api/client-requests/quickbooks', requireAuth, requireCsrf, createClientRequestRouter('quickbooks', clientRequestStore))
   app.use('/api/company-requests', requireAuth, requireCsrf, createFirmClientRequestRouter(dependencies.firmClientRequestStore))
   app.use('/api/companies', requireAuth, requireCsrf, createCompanyManagementRouter(dependencies.companyManagementStore))
+  if (dependencies.localLedger) {
+    const { service, companyId } = dependencies.localLedger
+    app.get('/api/local-ledger/company', requireAuth, async (request, response) => {
+      try {
+        await service.listAccounts(companyLedgerActorFromSession(request.session), companyId)
+        response.json({ id: companyId, name: 'Fictional development company' })
+      } catch (error) {
+        console.error('[local ledger] company access failed; details suppressed.')
+        if (error instanceof CompanyLedgerServiceError) {
+          response.status(error.code === 'UNAVAILABLE' ? 503 : 403).json({ error: error.message })
+        } else {
+          response.status(500).json({ error: 'Unable to load the local company.' })
+        }
+      }
+    })
+    app.use('/api/ledger', requireAuth, requireCsrf, createCompanyLedgerApiRouter(service, { appOrigin: config.appOrigin }))
+  }
 
   const fail = (response: Response, error: unknown, fallback: string) =>
     response.status(400).json({ error: error instanceof Error ? error.message : fallback })

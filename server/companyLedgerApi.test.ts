@@ -42,6 +42,7 @@ const service: CompanyLedgerApiService = {
     entries: [],
     nextCursor: null,
   })),
+  readJournalAudit: vi.fn<CompanyLedgerApiService['readJournalAudit']>(async () => []),
 }
 
 function createTestApp() {
@@ -137,6 +138,7 @@ describe('isolated company ledger API', () => {
     await agent.get('/test-login').expect(204)
     const csrf = { 'X-CSRF-Token': csrfToken }
     await agent.get(`/api/ledger/${companyId}/periods`).expect(200, { periods: [] })
+    await agent.get(`/api/ledger/${companyId}/journal-audit`).expect(200, { events: [] })
     await agent.post(`/api/ledger/${companyId}/journal-drafts`).set(csrf).send(validDraft).expect(201)
     await agent.patch(`/api/ledger/${companyId}/journal-drafts/${entryId}`)
       .set(csrf)

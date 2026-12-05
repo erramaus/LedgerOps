@@ -11,6 +11,7 @@
     "build:pages": "vite build",
     "build:render": "vite build --mode render --outDir dist-render",
     "build:server": "tsc --project tsconfig.server.json",
+    "safety:check": "node scripts/check-development-deployment-safety.mjs",
     "db:migrate": "node dist-server/server/migrationCli.js",
     "db:migrate:source": "tsx server/migrationCli.ts",
     "owner:provision": "node dist-server/server/provisionOwnerCli.js",

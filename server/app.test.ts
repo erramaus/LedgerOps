@@ -6,6 +6,7 @@ import type { AuthProvider, Identity } from './authProvider.js'
 import type { AppConfig } from './config.js'
 import { TransactionUpdateError } from './transactionLines.js'
 import { ownerFixture } from '../test-support/ownerFixture.js'
+import type { CompanyLedgerApiService } from './companyLedgerApi.js'
 
 const ORIGIN = 'http://localhost:5173'
 const START = 1_700_000_000_000
@@ -98,6 +99,40 @@ beforeEach(() => {
   vi.spyOn(console, 'info').mockImplementation(() => undefined)
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   vi.spyOn(console, 'error').mockImplementation(() => undefined)
+})
+
+describe('local ledger mounting', () => {
+  const service: CompanyLedgerApiService = {
+    listAccounts: vi.fn(async () => []),
+    readPeriods: vi.fn(async () => []),
+    createJournalDraft: vi.fn(),
+    editJournalDraft: vi.fn(),
+    validateJournalDraft: vi.fn(),
+    softDeleteJournalDraft: vi.fn(),
+    readJournalHistory: vi.fn(async () => ({ entries: [], nextCursor: null })),
+    readJournalAudit: vi.fn(async () => []),
+  }
+  const companyId = 'c0ffee00-0000-4000-8000-000000000001'
+
+  it('refuses production and bypass configurations', () => {
+    const harness = build()
+    const { gateway } = fakeQuickBooks()
+    expect(() => createApp({ config: { ...harness.config, production: true }, quickbooks: gateway, localLedger: { service, companyId } })).toThrow()
+    expect(() => createApp({ config: { ...harness.config, devBypassAuth: true }, quickbooks: gateway, localLedger: { service, companyId } })).toThrow()
+    vi.stubEnv('NODE_ENV', 'production')
+    try {
+      expect(() => createApp({ config: harness.config, quickbooks: gateway, localLedger: { service, companyId } })).toThrow()
+    } finally { vi.unstubAllEnvs() }
+  })
+
+  it('never exposes ledger routes without an authenticated session', async () => {
+    const harness = build()
+    const { gateway } = fakeQuickBooks()
+    const app = createApp({ config: harness.config, quickbooks: gateway, localLedger: { service, companyId } })
+    await request(app).get(`/api/ledger/${companyId}/accounts`).expect(401)
+    await request(app).get('/api/local-ledger/company').expect(401)
+    expect(service.listAccounts).not.toHaveBeenCalled()
+  })
 })
 
 const protectedRoutes: [string, string][] = [

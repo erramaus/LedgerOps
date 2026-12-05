@@ -9,13 +9,16 @@ export const STORE_TABLES = ['demo_entries', 'demo_journals', 'demo_payment_book
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
 const FORBIDDEN_DATABASES = new Set(['postgres', 'template0', 'template1'])
 const SCHEMA_PATTERN = /^ledgerops_test_[0-9a-f]{12}$/
+const TARGET_PARAMETERS = ['host', 'hostaddr', 'port', 'database', 'dbname', 'service']
 
 export type TestDatabaseDecision = { ok: true; url: string } | { ok: false; reason: string }
 
 function target(value: string) {
   try {
     const parsed = new URL(value)
-    return { host: parsed.hostname.toLowerCase(), port: parsed.port || '5432', database: decodeURIComponent(parsed.pathname.replace(/^\//, '')).toLowerCase() }
+    if (TARGET_PARAMETERS.some((name) => parsed.searchParams.has(name))) return null
+    const host = parsed.hostname.toLowerCase()
+    return { host: LOOPBACK_HOSTS.has(host) ? 'loopback' : host, port: parsed.port || '5432', database: decodeURIComponent(parsed.pathname.replace(/^\//, '')).toLowerCase() }
   } catch {
     return null
   }
@@ -33,13 +36,14 @@ export function evaluateTestDatabaseUrl(candidate: string | undefined, otherUrls
   if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') return { ok: false, reason: `${TEST_DATABASE_ENV} must be a postgres:// URL.` }
   const found = target(candidate)
   if (!found || !found.database) return { ok: false, reason: `${TEST_DATABASE_ENV} must name a database.` }
-  if (!LOOPBACK_HOSTS.has(found.host)) return { ok: false, reason: 'The test database host must be localhost (remote and hosted databases are refused).' }
+  if (found.host !== 'loopback') return { ok: false, reason: 'The test database host must be localhost (remote and hosted databases are refused).' }
   if (FORBIDDEN_DATABASES.has(found.database) || !/(^|[_-])test([_-]|$)/.test(found.database)) {
     return { ok: false, reason: 'The test database name must contain the word "test" as its own part (for example ledgerops_test).' }
   }
   if (parsed.searchParams.has('options') || parsed.searchParams.has('schema')) return { ok: false, reason: 'The test database URL must not set options or schema.' }
   for (const other of otherUrls) {
     const otherTarget = other ? target(other) : null
+    if (other && !otherTarget) return { ok: false, reason: 'A configured application database target cannot be safely compared with the test database.' }
     if (otherTarget && otherTarget.host === found.host && otherTarget.port === found.port && otherTarget.database === found.database) {
       return { ok: false, reason: 'The test database is the same as the configured application database.' }
     }
@@ -48,7 +52,11 @@ export function evaluateTestDatabaseUrl(candidate: string | undefined, otherUrls
 }
 
 export function decideFromEnvironment(environment: NodeJS.ProcessEnv = process.env) {
-  return evaluateTestDatabaseUrl(environment[TEST_DATABASE_ENV], [environment.DATABASE_URL])
+  return evaluateTestDatabaseUrl(environment[TEST_DATABASE_ENV], [
+    environment.DATABASE_URL,
+    environment.LEDGEROPS_LEDGER_DATABASE_URL,
+    environment.LEDGEROPS_LEDGER_MIGRATION_DATABASE_URL,
+  ])
 }
 
 export interface IsolatedSchema {

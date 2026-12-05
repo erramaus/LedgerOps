@@ -1,0 +1,78 @@
+import express from 'express'
+import pg from 'pg'
+import { randomUUID } from 'node:crypto'
+import { createApp } from './app.js'
+import { loadConfig } from './config.js'
+import { createLocalOidcProvider } from './oidc.js'
+import { PostgresFirmStore } from './firmStore.js'
+import { createPostgresSessionStore } from './sessionStore.js'
+import { PostgresCompanyLedgerService } from './companyLedgerService.js'
+import { assertCompanyLedgerRuntimeRole, companyLedgerDatabaseUrl } from './companyLedgerDatabase.js'
+import { COMPANY_LEDGER_CONTEXT_SETTING, companyLedgerContextSecret, createCompanyLedgerContextToken } from './companyLedgerContext.js'
+import * as quickbooks from './quickbooks.js'
+
+async function main() {
+  const env = process.env
+  const markers = ['CI', 'GITHUB_ACTIONS', 'GITHUB_PAGES', 'RENDER', 'RENDER_SERVICE_ID', 'RENDER_EXTERNAL_URL']
+  if (env.NODE_ENV !== 'development' || markers.some((name) => env[name])
+    || env.LEDGEROPS_DEV_BYPASS_AUTH === 'true'
+    || env.FRONTEND_URL !== 'http://localhost:5173'
+    || env.OIDC_ISSUER_URL !== 'http://localhost:18080/realms/ledgerops-local'
+    || env.DATABASE_URL) {
+    throw new Error('Local accounting server requires its isolated localhost development configuration.')
+  }
+  const url = companyLedgerDatabaseUrl()
+  const parsed = new URL(url)
+  if (parsed.hostname !== '127.0.0.1' || parsed.port !== '55432'
+    || parsed.pathname !== '/ledgerops_workspace_dev' || parsed.search
+    || !/^ledgerops_workspace_[a-f0-9]{12}$/.test(decodeURIComponent(parsed.username))) {
+    throw new Error('Local accounting server requires the restricted local workspace database role.')
+  }
+  const companyId = env.LEDGEROPS_LOCAL_COMPANY_ID
+  if (!companyId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(companyId)) {
+    throw new Error('Local fictional company is not configured.')
+  }
+  const config = loadConfig(env)
+  if (config.missing.length || !config.oidc || config.app.production || config.app.devBypassAuth) {
+    throw new Error(`Local authentication is not configured: ${config.missing.join(', ')}`)
+  }
+  const secret = companyLedgerContextSecret()
+  const pool = new pg.Pool({ connectionString: url, max: 1 })
+  try {
+    const client = await pool.connect()
+    try {
+      await assertCompanyLedgerRuntimeRole(client)
+      const identity = { issuer: config.oidc.issuerUrl, subject: randomUUID(), firmId: randomUUID(), userId: randomUUID() }
+      const token = createCompanyLedgerContextToken(identity, companyId, secret)
+      await client.query('BEGIN')
+      try {
+        await client.query('SELECT set_config($1,$2,true)', [COMPANY_LEDGER_CONTEXT_SETTING, token])
+        const verified = await client.query<{ claims: { companyId?: string } | null }>('SELECT ledgerops_company_context_claims() AS claims')
+        if (verified.rows[0]?.claims?.companyId !== companyId) throw new Error('Local ledger signing key does not match the database.')
+      } finally {
+        await client.query('ROLLBACK')
+      }
+    } finally {
+      client.release()
+    }
+  } finally {
+    await pool.end()
+  }
+  const service = new PostgresCompanyLedgerService(url, () => new Date(), secret)
+  const app = express()
+  app.use('/api/quickbooks', (_request, response) => response.status(404).json({ error: 'Unavailable in local accounting development.' }))
+  app.use(createApp({
+    config: config.app,
+    quickbooks,
+    authProvider: createLocalOidcProvider(config.oidc),
+    sessionStore: createPostgresSessionStore(url, { precreated: true, redactErrors: true }),
+    firmStore: new PostgresFirmStore(url),
+    localLedger: { service, companyId },
+  }))
+  app.listen(3001, '127.0.0.1', () => console.log('Local accounting API listening on 127.0.0.1:3001.'))
+}
+
+main().catch(() => {
+  console.error('Local accounting server failed its startup checks; connection details and secrets are suppressed.')
+  process.exitCode = 1
+})

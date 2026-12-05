@@ -1,7 +1,6 @@
 import { expect, type Page, type Route } from '@playwright/test'
 import express from 'express'
-import { Agent, createServer } from 'node:http'
-import request from 'supertest'
+import { FakeHttpServer } from './fakeHttpServer'
 import { buildAdditionalDemoMonthEndRecords, buildAdditionalDemoReconciliations, buildDemoMonthEndRecords, buildDemoReconciliations } from '../shared/demoMonthEnd'
 import type { QbReportJson } from '../shared/qbReports'
 import { createMonthEndRouter } from '../server/monthEnd'
@@ -31,8 +30,6 @@ export const CSRF_TOKEN = 'csrf-e2e-token'
 export class FakeClientRequests {
   readonly store = new MemoryClientRequestStore()
   readonly app = express()
-  private readonly server = createServer(this.app)
-  private readonly agent = new Agent({ keepAlive: true })
   failLoads = false
   reads: string[] = []
   writes: string[] = []
@@ -41,28 +38,12 @@ export class FakeClientRequests {
     this.app.use('/demo', createClientRequestRouter('demo', this.store))
     this.app.use('/quickbooks', createClientRequestRouter('quickbooks', this.store))
   }
-  async start() {
-    await new Promise<void>((resolve, reject) => {
-      this.server.once('error', reject)
-      this.server.listen(0, '127.0.0.1', () => {
-        this.server.removeListener('error', reject)
-        resolve()
-      })
-    })
-  }
-  close() {
-    this.agent.destroy()
-    this.server.close()
-  }
-  async handle(method: string, path: string, body: unknown, csrf?: string) {
+  async handle(http: FakeHttpServer, method: string, path: string, body: unknown, csrf?: string) {
     if (method === 'GET') this.reads.push(path)
     else this.writes.push(path)
     if (method !== 'GET' && csrf !== CSRF_TOKEN) return { status: 403, json: { error: 'Invalid CSRF token.' } }
     if (this.failLoads) return { status: 503, json: { error: 'Client request server unavailable.' } }
-    const agent = request(this.server)
-    const test = (method === 'GET' ? agent.get(path) : method === 'POST' ? agent.post(path) : method === 'PUT' ? agent.put(path) : agent.patch(path)).agent(this.agent)
-    const response = method === 'GET' ? await test : await test.send((body ?? {}) as object)
-    return { status: response.status, json: response.body }
+    return http.handle(this.app, method, path, body)
   }
 }
 export class FakeAutomation {
@@ -74,13 +55,10 @@ export class FakeAutomation {
     this.app.use('/demo', createAutomationRuleRouter('demo', this.store))
     this.app.use('/quickbooks', createAutomationRuleRouter('quickbooks', this.store))
   }
-  async handle(method: string, path: string, body: unknown, csrf?: string) {
+  async handle(http: FakeHttpServer, method: string, path: string, body: unknown, csrf?: string) {
     if (method !== 'GET' && csrf !== CSRF_TOKEN) return { status: 403, json: { error: 'Invalid CSRF token.' } }
     if (this.failNext) { this.failNext = false; return { status: 503, json: { error: 'Automation server unavailable.' } } }
-    const agent = request(this.app)
-    const test = method === 'GET' ? agent.get(path) : method === 'POST' ? agent.post(path) : method === 'PUT' ? agent.put(path) : method === 'PATCH' ? agent.patch(path) : agent.delete(path)
-    const response = method === 'GET' ? await test : await test.send((body ?? {}) as object)
-    return { status: response.status, json: response.body }
+    return http.handle(this.app, method, path, body)
   }
 }
 const user = { sub: 'e2e|user', email: 'e2e@example.com', name: 'E2E Tester' }
@@ -244,7 +222,7 @@ export class FakeDemoReset {
   badCsrf = 0
   mutations = 0
   calls: string[][] = []
-  private app: express.Express
+  readonly app: express.Express
 
   constructor(
     stores: { demoEntries: FakeDemoEntries; demoJournals: FakeDemoJournals; demoPayments: FakeDemoPayments; demoWorkpapers: FakeDemoWorkpapers; reconciliations: FakeReconciliations; monthEnd: FakeMonthEnd },
@@ -266,7 +244,7 @@ export class FakeDemoReset {
     }, beforeSeed)))
   }
 
-  async handle(method: string, body: unknown, csrf?: string): Promise<{ status: number; json: unknown }> {
+  async handle(http: FakeHttpServer, method: string, body: unknown, csrf?: string): Promise<{ status: number; json: unknown }> {
     if (method !== 'GET' && csrf !== CSRF_TOKEN) {
       this.badCsrf += 1
       return { status: 403, json: { error: 'Invalid CSRF token.' } }
@@ -274,9 +252,7 @@ export class FakeDemoReset {
     if (method !== 'GET') this.mutations += 1
     const payload = (body ?? {}) as { clientIds?: unknown }
     if (Array.isArray(payload.clientIds)) this.calls.push(payload.clientIds.filter((id): id is string => typeof id === 'string'))
-    const agent = request(this.app)
-    const response = method === 'GET' ? await agent.get('/api/demo-reset') : await agent.post('/api/demo-reset').send((body ?? {}) as object)
-    return { status: response.status, json: response.body }
+    return http.handle(this.app, method, '/api/demo-reset', body)
   }
 }
 
@@ -293,8 +269,12 @@ export async function mockApp(page: Page, options: { authenticated?: boolean; de
   const reviewDecisions = new FakeReviewDecisions()
   const automation = options.automation ?? new FakeAutomation()
   const clientRequests = options.clientRequests ?? new FakeClientRequests()
-  await Promise.all([clientRequests.start(), monthEnd.start()])
-  page.once('close', () => { clientRequests.close(); monthEnd.close() })
+  const http = new FakeHttpServer([
+    clientRequests.app, automation.app, monthEnd.app, demoEntries.app, demoJournals.app,
+    demoPayments.app, demoWorkpapers.app, demoReset.app,
+  ])
+  await http.start()
+  page.once('close', () => { void http.close() })
   const unexpected: string[] = []
   const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
   await page.clock.setFixedTime(new Date(`${TODAY}T12:00:00Z`))
@@ -311,14 +291,14 @@ export async function mockApp(page: Page, options: { authenticated?: boolean; de
     const path = new URL(route.request().url()).pathname.replace(/^\/api\/automation/, '')
     if (options.authenticated === false || (options.devBypass && path.startsWith('/quickbooks/'))) return json(route, { error: 'Authentication required.' }, 401)
     const method = route.request().method()
-    const result = await automation.handle(method, path, method === 'GET' ? undefined : route.request().postDataJSON(), route.request().headers()['x-csrf-token'])
+    const result = await automation.handle(http, method, path, method === 'GET' ? undefined : route.request().postDataJSON(), route.request().headers()['x-csrf-token'])
     return json(route, result.json, result.status)
   })
   await page.route('**/api/client-requests/**', async (route) => {
     const path = new URL(route.request().url()).pathname.replace(/^\/api\/client-requests/, '')
     if (options.authenticated === false || (options.devBypass && path.startsWith('/quickbooks/'))) return json(route, { error: 'Authentication required.' }, 401)
     const method = route.request().method()
-    const result = await clientRequests.handle(method, path, method === 'GET' ? undefined : route.request().postDataJSON(), route.request().headers()['x-csrf-token'])
+    const result = await clientRequests.handle(http, method, path, method === 'GET' ? undefined : route.request().postDataJSON(), route.request().headers()['x-csrf-token'])
     return json(route, result.json, result.status)
   })
   await page.route('**/api/review-decisions/demo', async (route) => {
@@ -351,7 +331,7 @@ export async function mockApp(page: Page, options: { authenticated?: boolean; de
   })
   await page.route(/\/api\/month-end/, async (route) => {
     const incoming = route.request()
-    const result = await monthEnd.handle(incoming.method(), new URL(incoming.url()), incoming.method() === 'GET' ? undefined : incoming.postDataJSON(), incoming.headers()['x-csrf-token'])
+    const result = await monthEnd.handle(http, incoming.method(), new URL(incoming.url()), incoming.method() === 'GET' ? undefined : incoming.postDataJSON(), incoming.headers()['x-csrf-token'])
     return json(route, result.json, result.status)
   })
   await page.route(/\/api\/reconciliations/, (route) => {
@@ -371,27 +351,27 @@ export async function mockApp(page: Page, options: { authenticated?: boolean; de
   })
   await page.route(/\/api\/demo-entries/, async (route) => {
     const incoming = route.request()
-    const result = await demoEntries.handle(incoming.method(), new URL(incoming.url()), incoming.method() === 'GET' ? undefined : incoming.postDataJSON(), incoming.headers()['x-csrf-token'])
+    const result = await demoEntries.handle(http, incoming.method(), new URL(incoming.url()), incoming.method() === 'GET' ? undefined : incoming.postDataJSON(), incoming.headers()['x-csrf-token'])
     return json(route, result.json, result.status)
   })
   await page.route(/\/api\/demo-journals/, async (route) => {
     const incoming = route.request()
-    const result = await demoJournals.handle(incoming.method(), new URL(incoming.url()), incoming.method() === 'GET' ? undefined : incoming.postDataJSON(), incoming.headers()['x-csrf-token'])
+    const result = await demoJournals.handle(http, incoming.method(), new URL(incoming.url()), incoming.method() === 'GET' ? undefined : incoming.postDataJSON(), incoming.headers()['x-csrf-token'])
     return json(route, result.json, result.status)
   })
   await page.route(/\/api\/demo-payments/, async (route) => {
     const incoming = route.request()
-    const result = await demoPayments.handle(incoming.method(), new URL(incoming.url()), incoming.method() === 'GET' ? undefined : incoming.postDataJSON(), incoming.headers()['x-csrf-token'])
+    const result = await demoPayments.handle(http, incoming.method(), new URL(incoming.url()), incoming.method() === 'GET' ? undefined : incoming.postDataJSON(), incoming.headers()['x-csrf-token'])
     return json(route, result.json, result.status)
   })
   await page.route(/\/api\/demo-workpapers/, async (route) => {
     const incoming = route.request()
-    const result = await demoWorkpapers.handle(incoming.method(), new URL(incoming.url()), incoming.method() === 'GET' ? undefined : incoming.postDataJSON(), incoming.headers()['x-csrf-token'])
+    const result = await demoWorkpapers.handle(http, incoming.method(), new URL(incoming.url()), incoming.method() === 'GET' ? undefined : incoming.postDataJSON(), incoming.headers()['x-csrf-token'])
     return json(route, result.json, result.status)
   })
   await page.route('**/api/demo-reset', async (route) => {
     const incoming = route.request()
-    const result = await demoReset.handle(incoming.method(), incoming.method() === 'GET' ? undefined : incoming.postDataJSON(), incoming.headers()['x-csrf-token'])
+    const result = await demoReset.handle(http, incoming.method(), incoming.method() === 'GET' ? undefined : incoming.postDataJSON(), incoming.headers()['x-csrf-token'])
     return json(route, result.json, result.status)
   })
   return { quickBooks, reconciliations, monthEnd, demoEntries, demoJournals, demoPayments, demoWorkpapers, demoReset, reviewDecisions, automation, unexpected }
@@ -446,7 +426,7 @@ export class FakeDemoEntries {
   badCsrf = 0
   mutations = 0
   listLoads = 0
-  private app: express.Express
+  readonly app: express.Express
 
   constructor(reconciliations: FakeReconciliations, monthEnd: FakeMonthEnd) {
     this.app = express()
@@ -458,16 +438,14 @@ export class FakeDemoEntries {
     this.app.use('/api/demo-entries', createDemoEntryRouter({ store: this.store, reconciliations: reconciliations.asStore(), monthEnd: monthEnd.store, now: () => Date.parse(`${TODAY}T12:00:00Z`) }))
   }
 
-  async handle(method: string, url: URL, body: unknown, csrf?: string): Promise<{ status: number; json: unknown }> {
+  async handle(http: FakeHttpServer, method: string, url: URL, body: unknown, csrf?: string): Promise<{ status: number; json: unknown }> {
     if (method !== 'GET' && csrf !== CSRF_TOKEN) {
       this.badCsrf += 1
       return { status: 403, json: { error: 'Invalid CSRF token.' } }
     }
     if (method !== 'GET') this.mutations += 1
     const target = `${url.pathname}${url.search}`
-    const agent = request(this.app)
-    const response = method === 'GET' ? await agent.get(target) : await agent.post(target).send((body ?? {}) as object)
-    return { status: response.status, json: response.body }
+    return http.handle(this.app, method, target, body)
   }
 }
 
@@ -476,7 +454,7 @@ export class FakeDemoPayments {
   readonly store = new MemoryDemoPaymentStore()
   badCsrf = 0
   mutations = 0
-  private app: express.Express
+  readonly app: express.Express
 
   constructor(reconciliations: FakeReconciliations, monthEnd: FakeMonthEnd) {
     this.app = express()
@@ -488,16 +466,14 @@ export class FakeDemoPayments {
     this.app.use('/api/demo-payments', createDemoPaymentRouter({ store: this.store, reconciliations: reconciliations.asStore(), monthEnd: monthEnd.store, now: () => Date.parse(`${TODAY}T12:00:00Z`) }))
   }
 
-  async handle(method: string, url: URL, body: unknown, csrf?: string): Promise<{ status: number; json: unknown }> {
+  async handle(http: FakeHttpServer, method: string, url: URL, body: unknown, csrf?: string): Promise<{ status: number; json: unknown }> {
     if (method !== 'GET' && csrf !== CSRF_TOKEN) {
       this.badCsrf += 1
       return { status: 403, json: { error: 'Invalid CSRF token.' } }
     }
     if (method !== 'GET') this.mutations += 1
     const target = `${url.pathname}${url.search}`
-    const agent = request(this.app)
-    const response = method === 'GET' ? await agent.get(target) : await agent.post(target).send((body ?? {}) as object)
-    return { status: response.status, json: response.body }
+    return http.handle(this.app, method, target, body)
   }
 }
 
@@ -505,7 +481,7 @@ export class FakeDemoJournals {
   readonly store = new MemoryDemoJournalStore()
   badCsrf = 0
   mutations = 0
-  private app: express.Express
+  readonly app: express.Express
 
   constructor(monthEnd: FakeMonthEnd) {
     this.app = express()
@@ -517,16 +493,14 @@ export class FakeDemoJournals {
     this.app.use('/api/demo-journals', createDemoJournalRouter({ store: this.store, monthEnd: monthEnd.store, now: () => Date.parse(`${TODAY}T12:00:00Z`) }))
   }
 
-  async handle(method: string, url: URL, body: unknown, csrf?: string): Promise<{ status: number; json: unknown }> {
+  async handle(http: FakeHttpServer, method: string, url: URL, body: unknown, csrf?: string): Promise<{ status: number; json: unknown }> {
     if (method !== 'GET' && csrf !== CSRF_TOKEN) {
       this.badCsrf += 1
       return { status: 403, json: { error: 'Invalid CSRF token.' } }
     }
     if (method !== 'GET') this.mutations += 1
     const target = `${url.pathname}${url.search}`
-    const agent = request(this.app)
-    const response = method === 'GET' ? await agent.get(target) : await agent.post(target).send((body ?? {}) as object)
-    return { status: response.status, json: response.body }
+    return http.handle(this.app, method, target, body)
   }
 }
 
@@ -534,7 +508,7 @@ export class FakeDemoWorkpapers {
   readonly store = new MemoryDemoWorkpaperStore()
   badCsrf = 0
   mutations = 0
-  private app: express.Express
+  readonly app: express.Express
 
   constructor() {
     this.app = express()
@@ -546,16 +520,14 @@ export class FakeDemoWorkpapers {
     this.app.use('/api/demo-workpapers', createDemoWorkpaperRouter({ store: this.store, now: () => Date.parse(`${TODAY}T12:00:00Z`) }))
   }
 
-  async handle(method: string, url: URL, body: unknown, csrf?: string): Promise<{ status: number; json: unknown }> {
+  async handle(http: FakeHttpServer, method: string, url: URL, body: unknown, csrf?: string): Promise<{ status: number; json: unknown }> {
     if (method !== 'GET' && csrf !== CSRF_TOKEN) {
       this.badCsrf += 1
       return { status: 403, json: { error: 'Invalid CSRF token.' } }
     }
     if (method !== 'GET') this.mutations += 1
     const target = `${url.pathname}${url.search}`
-    const agent = request(this.app)
-    const response = method === 'GET' ? await agent.get(target) : await agent.post(target).send((body ?? {}) as object)
-    return { status: response.status, json: response.body }
+    return http.handle(this.app, method, target, body)
   }
 }
 /** The real month-end router, run in-process on memory stores, so browser tests exercise the actual closing and verification rules. */
@@ -563,9 +535,7 @@ export class FakeMonthEnd {
   readonly store = new MemoryMonthEndStore()
   badCsrf = 0
   mutations = 0
-  private app: express.Express
-  private server: ReturnType<typeof createServer>
-  private readonly agent = new Agent({ keepAlive: true })
+  readonly app: express.Express
 
   constructor(reconciliations: FakeReconciliations) {
     const quickbooks = { getAccounts: async () => accounts.map((account) => ({ quickBooksId: account.quickBooksId, name: account.name, accountType: account.accountType, active: account.active })) }
@@ -576,21 +546,6 @@ export class FakeMonthEnd {
       next()
     })
     this.app.use('/api/month-end', createMonthEndRouter({ store: this.store, reconciliations: reconciliations.asStore(), quickbooks, now: () => Date.parse(`${TODAY}T12:00:00Z`) }))
-    this.server = createServer(this.app)
-  }
-
-  async start() {
-    await new Promise<void>((resolve, reject) => {
-      this.server.once('error', reject)
-      this.server.listen(0, '127.0.0.1', () => {
-        this.server.removeListener('error', reject)
-        resolve()
-      })
-    })
-  }
-  close() {
-    this.agent.destroy()
-    this.server.close()
   }
 
   async seedDemo() {
@@ -598,16 +553,14 @@ export class FakeMonthEnd {
     for (const record of buildAdditionalDemoMonthEndRecords()) await this.store.put(record, 0)
   }
 
-  async handle(method: string, url: URL, body: unknown, csrf?: string): Promise<{ status: number; json: unknown }> {
+  async handle(http: FakeHttpServer, method: string, url: URL, body: unknown, csrf?: string): Promise<{ status: number; json: unknown }> {
     if (method !== 'GET' && csrf !== CSRF_TOKEN) {
       this.badCsrf += 1
       return { status: 403, json: { error: 'Invalid CSRF token.' } }
     }
     if (method !== 'GET') this.mutations += 1
     const target = `${url.pathname}${url.search}`
-    const agent = request(this.server)
-    const response = method === 'GET' ? await agent.get(target).agent(this.agent) : await agent.post(target).agent(this.agent).send((body ?? {}) as object)
-    return { status: response.status, json: response.body }
+    return http.handle(this.app, method, target, body)
   }
 }
 

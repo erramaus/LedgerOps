@@ -6,6 +6,7 @@ export type EditDraft = { expectedVersion: number; memo: string; lines: DraftLin
 export type WorkspacePeriod = CompanyAccountingPeriod & { startDate: string; endDate: string }
 export type HistoryCursor = { date: string; id: string }
 export type HistoryPage = { entries: CompanyJournalEntry[]; nextCursor: HistoryCursor | null }
+export type JournalAuditEvent = { id: string; recordId: string; actorId: string; action: string; memo: string | null; reason: string | null; previousVersion: number | null; resultingVersion: number; createdAt: string }
 export type WorkspaceData = { accounts: CompanyLedgerAccount[]; periods: WorkspacePeriod[]; entries: CompanyJournalEntry[]; nextCursor: HistoryCursor | null }
 export type WorkspaceErrorCode = 'UNAUTHORIZED' | 'INVALID' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFLICT' | 'UNAVAILABLE'
 export class WorkspaceError extends Error {
@@ -19,6 +20,7 @@ export interface AccountingWorkspaceProvider {
   remove(companyId: string, entryId: string, expectedVersion: number, reason: string): Promise<void>
   validate(companyId: string, entryId: string): Promise<{ valid: true; version: number }>
   history(companyId: string, before?: HistoryCursor): Promise<HistoryPage>
+  audit?(companyId: string): Promise<JournalAuditEvent[]>
 }
 
 const companyIds = ['abc-plumbing', 'green-leaf-landscaping', 'smith-construction', 'johnson-dental', 'acme-consulting']

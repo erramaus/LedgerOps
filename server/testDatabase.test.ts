@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { evaluateTestDatabaseUrl } from './testDatabase.js'
+import { decideFromEnvironment, evaluateTestDatabaseUrl } from './testDatabase.js'
 
 const good = 'postgres://tester:secret@localhost:5432/ledgerops_test'
 
@@ -23,6 +23,7 @@ describe('test database safety guard', () => {
     ['a non-postgres URL', 'mysql://u:p@localhost/ledgerops_test'],
     ['a missing database name', 'postgres://u:p@localhost'],
     ['a URL that sets its own options', 'postgres://u:p@localhost/ledgerops_test?options=-c%20search_path%3Dpublic'],
+    ['a URL that overrides its host', 'postgres://u:p@localhost/ledgerops_test?host=remote.example'],
     ['garbage', 'not a url'],
   ])('refuses %s', (_label, value) => {
     expect(evaluateTestDatabaseUrl(value)).toMatchObject({ ok: false })
@@ -30,7 +31,19 @@ describe('test database safety guard', () => {
 
   it('refuses the application database even when its name looks like a test database', () => {
     expect(evaluateTestDatabaseUrl(good, ['postgres://other:pw@LOCALHOST:5432/ledgerops_test'])).toMatchObject({ ok: false })
+    expect(evaluateTestDatabaseUrl(good, ['postgres://other:pw@127.0.0.1:5432/ledgerops_test'])).toMatchObject({ ok: false })
     expect(evaluateTestDatabaseUrl(good, ['postgres://other:pw@localhost:5432/ledgerops_dev'])).toMatchObject({ ok: true })
+  })
+
+  it.each(['LEDGEROPS_LEDGER_DATABASE_URL', 'LEDGEROPS_LEDGER_MIGRATION_DATABASE_URL'])(
+    'refuses a collision with %s',
+    (name) => {
+      expect(decideFromEnvironment({ LEDGEROPS_TEST_DATABASE_URL: good, [name]: 'postgres://other:pw@127.0.0.1/ledgerops_test' })).toMatchObject({ ok: false })
+    },
+  )
+
+  it('refuses an application target that cannot be safely compared', () => {
+    expect(evaluateTestDatabaseUrl(good, ['postgres://u:p@localhost/ledgerops_dev?host=127.0.0.1'])).toMatchObject({ ok: false })
   })
 
   it('never includes credentials in a refusal reason', () => {
