@@ -19,7 +19,10 @@ export function companyLedgerDatabaseUrl(environment: NodeJS.ProcessEnv = proces
   return value
 }
 
-export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'query'>) {
+export async function assertCompanyLedgerRuntimeRole(
+  client: Pick<PoolClient, 'query'>,
+  options: { localAccountManagement?: boolean } = {},
+) {
   const result = await client.query<{
     is_superuser: boolean
     can_create_roles: boolean
@@ -99,7 +102,8 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
                WHEN protected.table_name = 'company_ledger_settings'
                  THEN ARRAY['DELETE', 'TRUNCATE', 'TRIGGER']
                WHEN protected.table_name = 'company_ledger_accounts'
-                 THEN ARRAY['INSERT', 'DELETE', 'TRUNCATE', 'TRIGGER']
+                 THEN CASE WHEN $1::boolean THEN ARRAY['DELETE', 'TRUNCATE', 'TRIGGER']
+                           ELSE ARRAY['INSERT', 'DELETE', 'TRUNCATE', 'TRIGGER'] END
                WHEN protected.table_name = 'company_accounting_periods'
                  THEN ARRAY['DELETE', 'TRUNCATE', 'TRIGGER']
                WHEN protected.table_name = 'company_journal_entries'
@@ -256,6 +260,7 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
      CROSS JOIN privilege_checks
      CROSS JOIN lock_checks
      WHERE role.rolname = current_user`,
+    [options.localAccountManagement === true],
   )
 
   const role = result.rows[0]
@@ -278,5 +283,32 @@ export async function assertCompanyLedgerRuntimeRole(client: Pick<PoolClient, 'q
     || role.actor_context_trigger_count !== 6
     || !role.has_context_key) {
     throw new Error('Ledger database role failed the required least-privilege or posting-lock checks.')
+  }
+  if (options.localAccountManagement) {
+    const local = await client.query<{ safe: boolean }>(
+      `SELECT COALESCE((
+        SELECT relation.relrowsecurity AND relation.relforcerowsecurity
+          AND NOT pg_has_role(current_user, relation.relowner, 'MEMBER')
+          AND has_table_privilege(current_user, relation.oid, 'SELECT')
+          AND NOT has_table_privilege(current_user, relation.oid, 'INSERT')
+          AND NOT has_table_privilege(current_user, relation.oid, 'UPDATE')
+          AND NOT has_table_privilege(current_user, relation.oid, 'DELETE')
+          AND NOT has_table_privilege(current_user, relation.oid, 'TRUNCATE')
+          AND NOT has_table_privilege(current_user, relation.oid, 'TRIGGER')
+          AND (SELECT count(*) FROM pg_policy WHERE polrelid = relation.oid) = 1
+          AND EXISTS (SELECT 1 FROM pg_policy WHERE polrelid = relation.oid
+            AND polname = 'local_system_account_read' AND polcmd = 'r')
+          AND EXISTS (SELECT 1 FROM pg_trigger trigger_data
+            JOIN pg_proc procedure ON procedure.oid = trigger_data.tgfoid
+            WHERE trigger_data.tgrelid = to_regclass('company_ledger_accounts')
+              AND trigger_data.tgname = 'ledgerops_local_account_guard'
+              AND trigger_data.tgenabled IN ('O', 'A')
+              AND procedure.oid = to_regprocedure('ledgerops_local_account_guard()')
+              AND NOT pg_has_role(current_user, procedure.proowner, 'MEMBER'))
+          AND has_table_privilege(current_user, to_regclass('company_ledger_accounts'), 'INSERT')
+        FROM pg_class relation WHERE relation.oid = to_regclass('ledgerops_local_system_accounts')
+      ), false) AS safe`,
+    )
+    if (!local.rows[0]?.safe) throw new Error('Local account-management database safeguards are missing.')
   }
 }

@@ -11,6 +11,7 @@ import {
   type CompanyJournalDraftResult,
 } from '../shared/companyLedger.js'
 import { isValidIsoDate } from '../shared/period.js'
+import { validateAccountInput, type AccountInput } from '../shared/companyAccounts.js'
 import { SESSION_ABSOLUTE_MS } from './config.js'
 import {
   COMPANY_LEDGER_CONTEXT_SETTING,
@@ -101,6 +102,9 @@ type AccountRow = {
   account_class: CompanyLedgerAccount['accountClass']
   status: CompanyLedgerAccount['status']
   version: number
+  description?: string
+  system_managed?: boolean
+  has_journal_references?: boolean
 }
 type PeriodRow = {
   period_key: string
@@ -146,6 +150,10 @@ function dbFailure(error: unknown): CompanyLedgerServiceError | null {
     return new CompanyLedgerServiceError('FORBIDDEN', 'Company ledger access denied.', { cause: error })
   }
   if (error.code === '23505' || error.code === '40001' || error.code === '40P01') {
+    if (error.code === '23505' && typeof error.constraint === 'string'
+      && (error.constraint === 'company_ledger_accounts_local_name' || error.constraint.includes('normalized_code'))) {
+      return new CompanyLedgerServiceError('CONFLICT', 'An account with this number or name already exists.')
+    }
     return new CompanyLedgerServiceError('CONFLICT', 'The company ledger changed; reload and retry.')
   }
   if (error.code === '23514' || error.code === '23503' || error.code === '22P02') {
@@ -222,6 +230,11 @@ function mapAccount(row: AccountRow, scope: ActorIdentity, companyId: string): C
     accountClass: row.account_class,
     status: row.status,
     version: row.version,
+    ...(row.description === undefined ? {} : {
+      description: row.description,
+      systemManaged: row.system_managed === true,
+      hasJournalReferences: row.has_journal_references === true,
+    }),
   }
 }
 
@@ -323,6 +336,7 @@ export class PostgresCompanyLedgerService {
     databaseUrl: string,
     private readonly now: () => Date = () => new Date(),
     contextSecret?: Buffer,
+    private readonly localAccountManagement = false,
   ) {
     this.pool = new pg.Pool({ connectionString: databaseUrl })
     this.configuredContextSecret = contextSecret
@@ -338,7 +352,7 @@ export class PostgresCompanyLedgerService {
     try {
       await client.query('BEGIN')
       try {
-        await assertCompanyLedgerRuntimeRole(client)
+        await assertCompanyLedgerRuntimeRole(client, { localAccountManagement: this.localAccountManagement })
       } catch {
         throw new CompanyLedgerServiceError(
           'UNAVAILABLE',
@@ -439,7 +453,7 @@ export class PostgresCompanyLedgerService {
     client: pg.PoolClient,
     actor: AuthorizedActor,
     companyId: string,
-    recordType: 'settings' | 'period' | 'journal-entry',
+    recordType: 'settings' | 'account' | 'period' | 'journal-entry',
     recordId: string,
     action: string,
     previousVersion: number | null,
@@ -459,10 +473,16 @@ export class PostgresCompanyLedgerService {
 
   private async loadAccounts(client: pg.PoolClient, actor: AuthorizedActor, companyId: string, lock = false) {
     const result = await client.query<AccountRow>(
-      `SELECT id, code, name, account_class, status, version
-       FROM company_ledger_accounts
-       WHERE firm_id = $1 AND company_id = $2
-       ORDER BY id ${lock ? 'FOR SHARE' : ''}`,
+      `SELECT a.id, a.code, a.name, a.account_class, a.status, a.version
+       ${this.localAccountManagement ? `,
+         a.description,
+         EXISTS (SELECT 1 FROM ledgerops_local_system_accounts s
+           WHERE s.firm_id = a.firm_id AND s.company_id = a.company_id AND s.account_id = a.id) AS system_managed,
+         EXISTS (SELECT 1 FROM company_journal_lines l
+           WHERE l.firm_id = a.firm_id AND l.company_id = a.company_id AND l.account_id = a.id) AS has_journal_references` : ''}
+       FROM company_ledger_accounts a
+       WHERE a.firm_id = $1 AND a.company_id = $2
+       ORDER BY a.id ${lock ? 'FOR SHARE OF a' : ''}`,
       [actor.firmId, companyId],
     )
     return result.rows.map((row) => mapAccount(row, actor, companyId))
@@ -505,6 +525,118 @@ export class PostgresCompanyLedgerService {
     return this.transaction(async (client) => {
       const identity = await this.authorize(client, actor, companyId, false)
       return this.loadAccounts(client, identity, companyId)
+    })
+  }
+
+  private requireLocalAccounts() {
+    if (!this.localAccountManagement) {
+      throw new CompanyLedgerServiceError('UNAVAILABLE', 'Account management is available only in the local development workspace.')
+    }
+  }
+
+  private validateAccount(input: AccountInput) {
+    if (!plainObject(input) || Object.keys(input).some((key) => !['code', 'name', 'description', 'accountClass'].includes(key))
+      || typeof input.code !== 'string' || typeof input.name !== 'string'
+      || typeof input.description !== 'string' || typeof input.accountClass !== 'string') {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid account details.')
+    }
+    const problem = validateAccountInput(input)
+    if (problem) throw new CompanyLedgerServiceError('INVALID', problem)
+  }
+
+  private async accountForUpdate(client: pg.PoolClient, actor: AuthorizedActor, companyId: string, accountId: string) {
+    const locked = await client.query(
+      'SELECT id FROM company_ledger_accounts WHERE firm_id=$1 AND company_id=$2 AND id=$3 FOR UPDATE',
+      [actor.firmId, companyId, accountId],
+    )
+    if (!locked.rowCount) throw new CompanyLedgerServiceError('NOT_FOUND', 'Account unavailable.')
+    const account = (await this.loadAccounts(client, actor, companyId)).find((item) => item.id === accountId)
+    if (!account) throw new CompanyLedgerServiceError('NOT_FOUND', 'Account unavailable.')
+    return account
+  }
+
+  async createAccount(actor: CompanyLedgerActor, companyId: string, input: AccountInput): Promise<CompanyLedgerAccount> {
+    this.requireLocalAccounts()
+    this.validateAccount(input)
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, true)
+      const id = randomUUID()
+      await client.query(
+        `INSERT INTO company_ledger_accounts
+         (firm_id,company_id,id,code,name,description,account_class,created_by,updated_by)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$8)`,
+        [identity.firmId, companyId, id, input.code, input.name.trim(), input.description.trim(), input.accountClass, identity.userId],
+      )
+      const account = await this.accountForUpdate(client, identity, companyId, id)
+      await this.audit(client, identity, companyId, 'account', id, 'account.create', null, 1, { current: account })
+      return account
+    })
+  }
+
+  async editAccount(actor: CompanyLedgerActor, companyId: string, accountId: string, expectedVersion: number, input: AccountInput): Promise<CompanyLedgerAccount> {
+    this.requireLocalAccounts()
+    assertUuid(accountId, 'account ID')
+    if (!parseVersion(expectedVersion)) throw new CompanyLedgerServiceError('INVALID', 'Invalid account version.')
+    this.validateAccount(input)
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, true)
+      const previous = await this.accountForUpdate(client, identity, companyId, accountId)
+      if (previous.version !== expectedVersion) throw new CompanyLedgerServiceError('CONFLICT', 'Account changed; reload before saving.')
+      if ((previous.systemManaged || previous.hasJournalReferences)
+        && (previous.code !== input.code || previous.accountClass !== input.accountClass)) {
+        throw new CompanyLedgerServiceError('CONFLICT', 'System or journal-referenced accounts cannot change number or type.')
+      }
+      await client.query(
+        `UPDATE company_ledger_accounts SET code=$4,name=$5,description=$6,account_class=$7,
+         updated_by=$8,version=version+1 WHERE firm_id=$1 AND company_id=$2 AND id=$3`,
+        [identity.firmId, companyId, accountId, input.code, input.name.trim(), input.description.trim(), input.accountClass, identity.userId],
+      )
+      const current = await this.accountForUpdate(client, identity, companyId, accountId)
+      await this.audit(client, identity, companyId, 'account', accountId, 'account.update', previous.version, current.version, { previous, current })
+      return current
+    })
+  }
+
+  async archiveAccount(actor: CompanyLedgerActor, companyId: string, accountId: string, expectedVersion: number): Promise<CompanyLedgerAccount> {
+    this.requireLocalAccounts()
+    assertUuid(accountId, 'account ID')
+    if (!parseVersion(expectedVersion)) throw new CompanyLedgerServiceError('INVALID', 'Invalid account version.')
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, true)
+      const previous = await this.accountForUpdate(client, identity, companyId, accountId)
+      if (previous.version !== expectedVersion) throw new CompanyLedgerServiceError('CONFLICT', 'Account changed; reload before archiving.')
+      if (previous.status !== 'active' || previous.systemManaged || previous.hasJournalReferences) {
+        throw new CompanyLedgerServiceError('CONFLICT', 'Only active accounts without system or journal references can be archived.')
+      }
+      await client.query(
+        `UPDATE company_ledger_accounts SET status='inactive',updated_by=$4,version=version+1
+         WHERE firm_id=$1 AND company_id=$2 AND id=$3`,
+        [identity.firmId, companyId, accountId, identity.userId],
+      )
+      const current = await this.accountForUpdate(client, identity, companyId, accountId)
+      await this.audit(client, identity, companyId, 'account', accountId, 'account.archive', previous.version, current.version, { previous, current })
+      return current
+    })
+  }
+
+  async readAccountAudit(actor: CompanyLedgerActor, companyId: string) {
+    this.requireLocalAccounts()
+    return this.transaction(async (client) => {
+      const identity = await this.authorize(client, actor, companyId, false)
+      const result = await client.query<{
+        id: string; record_id: string; actor_id: string; action: string
+        previous_version: number | null; resulting_version: number; details: Record<string, unknown>; created_at: Date
+      }>(
+        `SELECT id,record_id,actor_id,action,previous_version,resulting_version,details,created_at
+         FROM company_ledger_audit WHERE firm_id=$1 AND company_id=$2 AND record_type='account'
+         ORDER BY created_at DESC,id DESC LIMIT 100`,
+        [identity.firmId, companyId],
+      )
+      return result.rows.map((row) => ({
+        id: row.id, recordId: row.record_id, actorId: row.actor_id, action: row.action,
+        previousVersion: row.previous_version, resultingVersion: row.resulting_version,
+        details: row.details, createdAt: row.created_at.toISOString(),
+      }))
     })
   }
 

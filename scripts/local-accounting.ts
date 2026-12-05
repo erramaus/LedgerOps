@@ -3,7 +3,8 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import pg from 'pg'
-import { runMigrations } from '../server/migrations.js'
+import { migrations, runMigrations } from '../server/migrations.js'
+import { localAccountingMigration } from '../server/localAccountingMigration.js'
 import { COMPANY_LEDGER_CONTEXT_SETTING, createCompanyLedgerContextToken } from '../server/companyLedgerContext.js'
 
 type Settings = {
@@ -95,7 +96,15 @@ async function provisionDatabase(value: Settings) {
     const check = await admin.query<{ db: string; major: number }>("SELECT current_database() AS db, current_setting('server_version_num')::int / 10000 AS major")
     if (check.rows[0]?.db !== 'ledgerops_workspace_dev' || check.rows[0].major !== 18) throw new LocalSetupError('Unexpected PostgreSQL workspace target.')
     phase = 'database migrations'
-    await runMigrations(admin)
+    try {
+      await runMigrations(admin, [...migrations, localAccountingMigration])
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === '23505'
+        && 'constraint' in error && error.constraint === 'company_ledger_accounts_local_name') {
+        throw new LocalSetupError('Account management cannot be enabled while a company has duplicate account names. No migration changes were committed.')
+      }
+      throw error
+    }
     phase = 'database provisioning'
     const client = await admin.connect()
     try {
@@ -165,6 +174,13 @@ async function provisionDatabase(value: Settings) {
           [randomUUID(), value.firmId, value.companyId, period, value.userId])
         }
       }
+      await client.query(`GRANT INSERT ON company_ledger_accounts TO ${role}`)
+      await client.query(`GRANT SELECT ON ledgerops_local_system_accounts TO ${role}`)
+      await client.query(
+        `INSERT INTO ledgerops_local_system_accounts(firm_id,company_id,account_id)
+         VALUES($1,$2,$3),($1,$2,$4) ON CONFLICT DO NOTHING`,
+        [value.firmId, value.companyId, value.cashId, value.expenseId],
+      )
       await client.query('COMMIT')
     } catch (error) {
       await client.query('ROLLBACK')

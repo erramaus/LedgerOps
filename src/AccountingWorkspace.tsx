@@ -5,6 +5,7 @@ import { isValidIsoDate } from '../shared/period'
 import { formatCents } from '../shared/reconciliation'
 import { journalReadiness, parseAmountCents, type JournalLineText } from './services/journalForm'
 import { fictionalWorkspaceProvider, WorkspaceError, type AccountingWorkspaceProvider, type JournalAuditEvent, type WorkspaceData } from './services/accountingWorkspaceProvider'
+import { ChartOfAccounts } from './ChartOfAccounts'
 
 type Form = { date: string; memo: string; lines: JournalLineText[]; entry: CompanyJournalEntry | null }
 const emptyLines = (): JournalLineText[] => [{ accountId: '', debit: '', credit: '', memo: '' }, { accountId: '', debit: '', credit: '', memo: '' }]
@@ -21,9 +22,6 @@ export function AccountingWorkspace({ companyId, companyName, provider = fiction
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [revision, setRevision] = useState(0)
-  const [search, setSearch] = useState('')
-  const [accountType, setAccountType] = useState('all')
-  const [status, setStatus] = useState('all')
   const [form, setForm] = useState<Form | null>(null)
   const [deleting, setDeleting] = useState<CompanyJournalEntry | null>(null)
   const [reason, setReason] = useState('')
@@ -104,7 +102,6 @@ export function AccountingWorkspace({ companyId, companyName, provider = fiction
     } catch (failure) { setConflict(failure instanceof WorkspaceError && failure.code === 'CONFLICT'); setError(message(failure)) }
     finally { setBusy(false) }
   }
-  const filtered = data?.accounts.filter((account) => `${account.code} ${account.name}`.toLowerCase().includes(search.toLowerCase()) && (accountType === 'all' || account.accountClass === accountType) && (status === 'all' || account.status === status)) ?? []
 
   return <section className="accounting-workspace">
     <div className="data-state-message"><strong>Development preview · Fictional data only</strong><p>{mode === 'fictional' ? 'Separate from Demo Data and QuickBooks. Changes are temporary and disappear when this page reloads.' : mode === 'local-api' ? 'Connected local PostgreSQL. Fictional data only.' : 'Connected test API. Only disposable database fixtures are permitted.'} Posting is disabled.</p><p>Company: <strong>{companyName}</strong></p></div>
@@ -115,15 +112,7 @@ export function AccountingWorkspace({ companyId, companyName, provider = fiction
     {notice && <p role="status">{notice}</p>}
     {!data && !error && <p role="status">Loading accounting workspace…</p>}
     {!data && error && <button className="secondary-button" onClick={() => setRevision((value) => value + 1)}>Try again</button>}
-    {data && section === 'accounts' && <section className="panel accounting-panel">
-      <h2>Chart of accounts</h2>
-      <div className="accounting-filters">
-        <label>Search accounts<input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Number or name" /></label>
-        <label>Account type<select value={accountType} onChange={(event) => setAccountType(event.target.value)}><option value="all">All types</option>{[...new Set(data.accounts.map((account) => account.accountClass))].map((type) => <option key={type} value={type}>{type.replaceAll('_', ' ')}</option>)}</select></label>
-        <label>Status<select value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option></select></label>
-      </div>
-      {filtered.length ? <div className="accounting-table"><table><thead><tr><th>Number</th><th>Name</th><th>Type</th><th>Status</th></tr></thead><tbody>{filtered.map((account) => <tr key={account.id}><td>{account.code}</td><td>{account.name}</td><td>{account.accountClass.replaceAll('_', ' ')}</td><td>{account.status}</td></tr>)}</tbody></table></div> : <p>No accounts match these filters.</p>}
-    </section>}
+    {data && section === 'accounts' && <ChartOfAccounts companyId={companyId} accounts={data.accounts} provider={provider} mode={mode} revision={revision} onChanged={(notice) => { setNotice(notice); setRevision((value) => value + 1) }} />}
     {data && section === 'periods' && <section className="panel accounting-panel"><h2>Accounting periods</h2><p>Only open periods allow journal draft changes. Closing and reopening are unavailable in this preview.</p>{data.periods.length ? <div className="accounting-table"><table><thead><tr><th>Period</th><th>Dates</th><th>Status</th><th>Drafts</th></tr></thead><tbody>{data.periods.map((period) => <tr key={period.key}><td>{period.key}</td><td>{period.startDate} – {period.endDate}</td><td>{period.status}</td><td>{period.status === 'open' ? 'Editable' : 'Cannot edit'}</td></tr>)}</tbody></table></div> : <p>No accounting periods are available.</p>}</section>}
     {data && (section === 'drafts' || section === 'history') && <section className="panel accounting-panel">
       <h2>{section === 'drafts' ? 'Journal drafts' : 'Journal history'}</h2>

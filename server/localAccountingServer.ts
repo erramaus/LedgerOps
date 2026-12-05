@@ -41,7 +41,7 @@ async function main() {
   try {
     const client = await pool.connect()
     try {
-      await assertCompanyLedgerRuntimeRole(client)
+      await assertCompanyLedgerRuntimeRole(client, { localAccountManagement: true })
       const identity = { issuer: config.oidc.issuerUrl, subject: randomUUID(), firmId: randomUUID(), userId: randomUUID() }
       const token = createCompanyLedgerContextToken(identity, companyId, secret)
       await client.query('BEGIN')
@@ -58,7 +58,7 @@ async function main() {
   } finally {
     await pool.end()
   }
-  const service = new PostgresCompanyLedgerService(url, () => new Date(), secret)
+  const service = new PostgresCompanyLedgerService(url, () => new Date(), secret, true)
   const app = express()
   app.use('/api/quickbooks', (_request, response) => response.status(404).json({ error: 'Unavailable in local accounting development.' }))
   app.use(createApp({

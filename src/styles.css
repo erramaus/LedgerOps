@@ -582,7 +582,7 @@ article.full-client-card { position: relative; }
 .accounting-workspace .accounting-panel { padding: 1.25rem; }
 .accounting-workspace .accounting-filters, .accounting-workspace .accounting-line { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
 .accounting-workspace label { display: grid; gap: 0.35rem; font-weight: 600; }
-.accounting-workspace input, .accounting-workspace select { min-width: 0; max-width: 100%; padding: 0.55rem; border: 1px solid var(--line); border-radius: 0.4rem; background: var(--panel); color: var(--ink); }
+.accounting-workspace input, .accounting-workspace select, .accounting-workspace textarea { min-width: 0; max-width: 100%; padding: 0.55rem; border: 1px solid var(--line); border-radius: 0.4rem; background: var(--panel); color: var(--ink); }
 .accounting-workspace .accounting-table { overflow-x: auto; margin-top: 1rem; }
 .accounting-workspace table { width: 100%; border-collapse: collapse; text-align: left; }
 .accounting-workspace th, .accounting-workspace td { padding: 0.7rem; border-bottom: 1px solid var(--line); }

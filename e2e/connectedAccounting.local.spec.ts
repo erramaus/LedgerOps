@@ -31,7 +31,7 @@ async function connected(page: Page) {
   await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Accounting Workspace' }).click()
   await page.getByLabel('Workspace data provider').selectOption('connected')
   await expect(page.getByText('Connected local PostgreSQL.', { exact: false })).toBeVisible()
-  await expect(page.getByRole('cell', { name: 'Fictional Cash' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Fictional Cash', exact: true })).toBeVisible()
 }
 
 test('real OIDC and PostgreSQL draft lifecycle', async ({ page, request }) => {
@@ -44,7 +44,7 @@ test('real OIDC and PostgreSQL draft lifecycle', async ({ page, request }) => {
   await page.locator('label.client-switcher select').selectOption({ label: 'ABC Plumbing' })
   await expect(page.getByRole('cell', { name: 'Cash', exact: true })).toBeVisible()
   await page.getByLabel('Workspace data provider').selectOption('connected')
-  await expect(page.getByRole('cell', { name: 'Fictional Cash' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Fictional Cash', exact: true })).toBeVisible()
   expect((await page.request.get(`http://localhost:5173/api/ledger/${randomUUID()}/accounts`)).status()).toBe(403)
   expect((await page.request.post(`${base}/journal-drafts`, {
     headers: { Origin: 'http://localhost:5173', 'X-CSRF-Token': 'invalid' }, data: {},
@@ -53,6 +53,21 @@ test('real OIDC and PostgreSQL draft lifecycle', async ({ page, request }) => {
   if (phase === 'before') {
     const memo = `Connected verification ${randomUUID()}`
     writeFileSync(markerFile!, memo, { flag: 'wx' })
+    await page.getByRole('tab', { name: 'Accounts', exact: true }).click()
+    await page.getByRole('button', { name: 'New account' }).click()
+    await page.getByLabel('Account number').fill(`T${memo.slice(-12)}`)
+    await page.getByLabel('Account name').fill(`Account ${memo}`)
+    await page.getByLabel('Account description').fill('Fictional connected account')
+    await page.locator('form').getByLabel('Account type').selectOption('expense')
+    await page.getByRole('button', { name: 'Save account' }).click()
+    const account = page.getByRole('row').filter({ has: page.getByRole('cell', { name: `Account ${memo}`, exact: true }) })
+    await account.getByRole('button', { name: `Edit Account ${memo}` }).click()
+    await page.getByLabel('Account name').fill(`Account ${memo} edited`)
+    await page.getByRole('button', { name: 'Save account' }).click()
+    await page.reload()
+    await connected(page)
+    await expect(page.getByRole('cell', { name: `Account ${memo} edited`, exact: true })).toBeVisible()
+    await page.getByRole('tab', { name: 'Journal Drafts' }).click()
     await page.getByRole('button', { name: 'New journal draft' }).click()
     await page.getByLabel('Description', { exact: true }).fill(memo)
     const debit = page.getByRole('group', { name: 'Line 1' })
@@ -77,7 +92,16 @@ test('real OIDC and PostgreSQL draft lifecycle', async ({ page, request }) => {
     await page.getByRole('tab', { name: 'Journal Drafts' }).click()
     await expect(page.getByText(`${memo} edited`, { exact: true })).toBeVisible()
   } else if (phase === 'after') {
-    const memo = `${readFileSync(markerFile!, 'utf8')} edited`
+    const original = readFileSync(markerFile!, 'utf8')
+    const memo = `${original} edited`
+    await page.getByRole('tab', { name: 'Accounts', exact: true }).click()
+    const account = page.getByRole('row').filter({ has: page.getByRole('cell', { name: `Account ${memo}`, exact: true }) })
+    await expect(account).toContainText('Fictional connected account')
+    await account.getByRole('button', { name: `Archive Account ${memo}` }).click()
+    await page.getByRole('button', { name: 'Confirm archive' }).click()
+    await expect(account).toContainText('Archived')
+    await expect(page.locator('li').filter({ hasText: 'account.archive' }).filter({ hasText: `Account ${memo}` })).toBeVisible()
+    await page.getByRole('tab', { name: 'Journal Drafts' }).click()
     const entry = page.locator('article.accounting-entry').filter({ hasText: memo })
     await expect(entry).toBeVisible()
     await entry.getByRole('button', { name: 'Validate draft' }).click()

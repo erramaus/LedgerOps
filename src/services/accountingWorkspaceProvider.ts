@@ -1,4 +1,5 @@
 import { validateCompanyJournalDraft, type CompanyAccountingPeriod, type CompanyJournalEntry, type CompanyJournalLine, type CompanyLedgerAccount } from '../../shared/companyLedger'
+import { validateAccountInput, type AccountInput } from '../../shared/companyAccounts'
 
 export type DraftLine = { accountId: string; debitCents: number; creditCents: number; memo?: string }
 export type CreateDraft = { date: string; memo: string; expectedPeriodVersion: number; lines: DraftLine[] }
@@ -7,6 +8,7 @@ export type WorkspacePeriod = CompanyAccountingPeriod & { startDate: string; end
 export type HistoryCursor = { date: string; id: string }
 export type HistoryPage = { entries: CompanyJournalEntry[]; nextCursor: HistoryCursor | null }
 export type JournalAuditEvent = { id: string; recordId: string; actorId: string; action: string; memo: string | null; reason: string | null; previousVersion: number | null; resultingVersion: number; createdAt: string }
+export type AccountAuditEvent = { id: string; recordId: string; actorId: string; action: string; previousVersion: number | null; resultingVersion: number; details: Record<string, unknown>; createdAt: string }
 export type WorkspaceData = { accounts: CompanyLedgerAccount[]; periods: WorkspacePeriod[]; entries: CompanyJournalEntry[]; nextCursor: HistoryCursor | null }
 export type WorkspaceErrorCode = 'UNAUTHORIZED' | 'INVALID' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFLICT' | 'UNAVAILABLE'
 export class WorkspaceError extends Error {
@@ -21,6 +23,10 @@ export interface AccountingWorkspaceProvider {
   validate(companyId: string, entryId: string): Promise<{ valid: true; version: number }>
   history(companyId: string, before?: HistoryCursor): Promise<HistoryPage>
   audit?(companyId: string): Promise<JournalAuditEvent[]>
+  createAccount?(companyId: string, input: AccountInput): Promise<CompanyLedgerAccount>
+  editAccount?(companyId: string, accountId: string, expectedVersion: number, input: AccountInput): Promise<CompanyLedgerAccount>
+  archiveAccount?(companyId: string, accountId: string, expectedVersion: number): Promise<CompanyLedgerAccount>
+  accountAudit?(companyId: string): Promise<AccountAuditEvent[]>
 }
 
 const companyIds = ['abc-plumbing', 'green-leaf-landscaping', 'smith-construction', 'johnson-dental', 'acme-consulting']
@@ -48,6 +54,7 @@ function createCompany(companyId: string): WorkspaceData {
 export function createFictionalWorkspaceProvider(): AccountingWorkspaceProvider {
   const companies = new Map<string, WorkspaceData>()
   const deleted = new Map<string, Array<{ entry: CompanyJournalEntry; reason: string }>>()
+  const accountEvents = new Map<string, AccountAuditEvent[]>()
   const dataFor = (id: string) => {
     if (!companyIds.includes(id)) throw new WorkspaceError('FORBIDDEN', 'This fictional company is not available.')
     let data = companies.get(id)
@@ -71,8 +78,71 @@ export function createFictionalWorkspaceProvider(): AccountingWorkspaceProvider 
   }
   const linesFor = (companyId: string, entryId: string, lines: DraftLine[]): CompanyJournalLine[] =>
     lines.map((line) => ({ firmId, companyId, entryId, id: crypto.randomUUID(), accountId: line.accountId, debitCents: line.debitCents, creditCents: line.creditCents, memo: line.memo ?? '' }))
+  const referenced = (companyId: string, id: string) => [
+    ...dataFor(companyId).entries,
+    ...(deleted.get(companyId) ?? []).map((item) => item.entry),
+  ].some((entry) => entry.lines.some((line) => line.accountId === id))
+  const checkAccount = (data: WorkspaceData, input: AccountInput, id?: string) => {
+    const problem = validateAccountInput(input)
+    if (problem) throw new WorkspaceError('INVALID', problem)
+    if (data.accounts.some((account) => account.id !== id && (
+      account.code.toLowerCase() === input.code.toLowerCase() || account.name.trim().toLowerCase() === input.name.trim().toLowerCase()
+    ))) throw new WorkspaceError('CONFLICT', 'An account with this number or name already exists.')
+  }
+  const accountEvent = (companyId: string, current: CompanyLedgerAccount, previous?: CompanyLedgerAccount, action = 'account.update') => {
+    const events = accountEvents.get(companyId) ?? []
+    events.unshift({ id: crypto.randomUUID(), recordId: current.id, actorId: 'fictional-preview', action,
+      previousVersion: previous?.version ?? null, resultingVersion: current.version,
+      details: { ...(previous ? { previous: clone(previous) } : {}), current: clone(current) }, createdAt: new Date().toISOString() })
+    accountEvents.set(companyId, events)
+  }
+  const accountFor = (data: WorkspaceData, id: string, expectedVersion: number) => {
+    const found = data.accounts.find((account) => account.id === id)
+    if (!found) throw new WorkspaceError('NOT_FOUND', 'Account unavailable.')
+    if (found.version !== expectedVersion) throw new WorkspaceError('CONFLICT', 'Account changed; reload before saving.')
+    return found
+  }
   return {
-    async load(companyId) { return clone(dataFor(companyId)) },
+    async load(companyId) {
+      const data = clone(dataFor(companyId))
+      data.accounts = data.accounts.map((account) => ({ ...account, description: account.description ?? '',
+        systemManaged: account.systemManaged ?? false, hasJournalReferences: referenced(companyId, account.id) }))
+      return data
+    },
+    async accountAudit(companyId) { dataFor(companyId); return clone((accountEvents.get(companyId) ?? []).slice(0, 100)) },
+    async createAccount(companyId, input) {
+      const data = dataFor(companyId)
+      checkAccount(data, input)
+      const account: CompanyLedgerAccount = { firmId, companyId, id: crypto.randomUUID(), ...input, name: input.name.trim(),
+        description: input.description.trim(), status: 'active', version: 1, systemManaged: false, hasJournalReferences: false }
+      data.accounts.push(account)
+      accountEvent(companyId, account, undefined, 'account.create')
+      return clone(account)
+    },
+    async editAccount(companyId, accountId, expectedVersion, input) {
+      const data = dataFor(companyId)
+      const previous = accountFor(data, accountId, expectedVersion)
+      checkAccount(data, input, accountId)
+      if ((previous.systemManaged || referenced(companyId, accountId))
+        && (previous.code !== input.code || previous.accountClass !== input.accountClass)) {
+        throw new WorkspaceError('CONFLICT', 'System or journal-referenced accounts cannot change number or type.')
+      }
+      const current = { ...previous, ...input, name: input.name.trim(), description: input.description.trim(), version: previous.version + 1 }
+      data.accounts[data.accounts.indexOf(previous)] = current
+      accountEvent(companyId, current, previous)
+      return clone(current)
+    },
+    async archiveAccount(companyId, accountId, expectedVersion) {
+      const data = dataFor(companyId)
+      const previous = accountFor(data, accountId, expectedVersion)
+      if (previous.status !== 'active' || previous.systemManaged || referenced(companyId, accountId)) {
+        throw new WorkspaceError('CONFLICT', 'Only active accounts without system or journal references can be archived.')
+      }
+      const current = { ...previous, status: 'inactive' as const, version: previous.version + 1 }
+      data.accounts[data.accounts.indexOf(previous)] = current
+      accountEvent(companyId, current, previous, 'account.archive')
+      return clone(current)
+    },
     async history(companyId) { return { entries: clone(dataFor(companyId).entries), nextCursor: null } },
     async validate(companyId, entryId) {
       const data = dataFor(companyId)

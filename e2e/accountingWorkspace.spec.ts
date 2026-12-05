@@ -13,17 +13,41 @@ async function openWorkspace(page: Page) {
 test('accounts and periods are scoped, searchable and clearly identify restricted periods', async ({ page }) => {
   await openWorkspace(page)
   await expect(page.getByText('Fictional data only')).toBeVisible()
-  await expect(page.getByRole('cell', { name: 'Cash' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Cash', exact: true })).toBeVisible()
   await page.getByLabel('Search accounts').fill('6000')
-  await expect(page.getByRole('cell', { name: 'Office expense' })).toBeVisible()
-  await expect(page.getByRole('cell', { name: 'Cash' })).toHaveCount(0)
+  await expect(page.getByRole('cell', { name: 'Office expense', exact: true })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Cash', exact: true })).toHaveCount(0)
   await page.getByLabel('Search accounts').clear()
   await page.getByRole('combobox', { name: 'Status', exact: true }).selectOption('inactive')
-  await expect(page.getByRole('cell', { name: 'Archived expense' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Archived expense', exact: true })).toBeVisible()
   await page.getByRole('tab', { name: 'Accounting Periods' }).click()
   await expect(page.getByRole('cell', { name: 'closed', exact: true })).toBeVisible()
   await expect(page.getByRole('cell', { name: 'locked', exact: true })).toBeVisible()
   await expect(page.getByRole('cell', { name: 'Cannot edit' })).toHaveCount(2)
+})
+
+test('creates, edits, filters, archives and audits fictional accounts', async ({ page }) => {
+  await openWorkspace(page)
+  await page.getByRole('button', { name: 'New account' }).click()
+  await page.getByLabel('Account number').fill('7200')
+  await page.getByLabel('Account name').fill('Travel expense')
+  await page.getByLabel('Account description').fill('Fictional travel costs')
+  await page.locator('form').getByLabel('Account type').selectOption('expense')
+  await page.getByRole('button', { name: 'Save account' }).click()
+  await expect(page.getByRole('status')).toContainText('Account created')
+  const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'Travel expense', exact: true }) })
+  await expect(row).toContainText('Fictional travel costs')
+  await row.getByRole('button', { name: 'Edit Travel expense' }).click()
+  await page.getByLabel('Account name').fill('Travel and meals')
+  await page.getByRole('button', { name: 'Save account' }).click()
+  await expect(page.getByRole('status')).toContainText('Account changes saved')
+  await page.getByLabel('Search accounts').fill('Travel and meals')
+  const changed = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'Travel and meals', exact: true }) })
+  await changed.getByRole('button', { name: 'Archive Travel and meals' }).click()
+  await page.getByRole('button', { name: 'Confirm archive' }).click()
+  await expect(page.getByRole('status')).toContainText('Account archived')
+  await expect(changed).toContainText('Archived')
+  await expect(page.getByText('account.archive')).toBeVisible()
 })
 
 test('creates, validates, edits, scopes, reviews and deletes fictional drafts', async ({ page }) => {
@@ -87,6 +111,30 @@ test('displays loading and permission denial from the provider', async ({ page }
   await expect(page.getByRole('status')).toContainText('Loading accounting workspace')
   await expect(page.getByRole('alert')).toContainText('Permission denied')
   await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible()
+})
+
+test('does not offer account changes against an outdated local server', async ({ page }) => {
+  await page.goto('./e2e/fixtures/accountingWorkspace.html?mode=local-old')
+  await expect(page.getByRole('alert')).toContainText('updated local server and database')
+  await expect(page.getByRole('button', { name: 'New account' })).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Journal Drafts' }).click()
+  await expect(page.getByRole('button', { name: 'New journal draft' })).toBeVisible()
+})
+
+test('distinguishes an unavailable local server from denied company access and can retry', async ({ page }) => {
+  await mockApp(page)
+  let calls = 0
+  await page.route('**/api/local-ledger/company', (route) => {
+    calls++
+    return route.fulfill({ status: calls === 1 ? 503 : 403, json: { error: 'Unavailable' } })
+  })
+  await page.goto('./')
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Accounting Workspace' }).click()
+  await page.getByLabel('Workspace data provider').selectOption('connected')
+  await expect(page.getByRole('alert')).toContainText('service is unavailable')
+  await expect(page.getByRole('alert')).toContainText('Restart the local launcher')
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(page.getByRole('alert')).toContainText('Access to the local company was denied')
 })
 
 test('preserves edits and offers reload on version conflict', async ({ page }) => {

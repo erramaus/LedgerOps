@@ -360,7 +360,7 @@ export function createApp(dependencies: AppDependencies) {
         }
       }
     })
-    app.use('/api/ledger', requireAuth, requireCsrf, createCompanyLedgerApiRouter(service, { appOrigin: config.appOrigin }))
+    app.use('/api/ledger', requireAuth, requireCsrf, createCompanyLedgerApiRouter(service, { appOrigin: config.appOrigin, localAccountManagement: true }))
   }
 
   const fail = (response: Response, error: unknown, fallback: string) =>

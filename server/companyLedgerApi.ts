@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import express, { type Request, type RequestHandler, type Response } from 'express'
 import { isValidIsoDate } from '../shared/period.js'
+import { ACCOUNT_CLASSES, type AccountInput } from '../shared/companyAccounts.js'
 import {
   companyLedgerActorFromSession,
   CompanyLedgerServiceError,
@@ -82,6 +83,10 @@ function sendError(response: Response, error: unknown) {
 export type CompanyLedgerApiService = Pick<
   PostgresCompanyLedgerService,
   | 'listAccounts'
+  | 'createAccount'
+  | 'editAccount'
+  | 'archiveAccount'
+  | 'readAccountAudit'
   | 'readPeriods'
   | 'createJournalDraft'
   | 'editJournalDraft'
@@ -97,7 +102,7 @@ export type CompanyLedgerApiService = Pick<
  */
 export function createCompanyLedgerApiRouter(
   service: CompanyLedgerApiService,
-  options: { appOrigin: string },
+  options: { appOrigin: string; localAccountManagement?: boolean },
 ) {
   let appOrigin: string
   try {
@@ -175,6 +180,56 @@ export function createCompanyLedgerApiRouter(
     const id = companyId(request, response)
     if (id) response.json({ accounts: await service.listAccounts(actor, id) })
   }))
+
+  if (options.localAccountManagement) {
+    const accountId = (request: Request, response: Response): string | null => {
+      const value = request.params.accountId
+      if (typeof value !== 'string' || !uuid.test(value)) {
+        response.status(400).json({ error: 'Invalid account ID.' })
+        return null
+      }
+      return value
+    }
+    const accountInput = (body: unknown, editing: boolean): AccountInput | null => {
+      const keys = editing ? ['code', 'name', 'description', 'accountClass', 'expectedVersion'] : ['code', 'name', 'description', 'accountClass']
+      if (!object(body) || !exactKeys(body, keys)
+        || typeof body.code !== 'string' || typeof body.name !== 'string' || typeof body.description !== 'string'
+        || typeof body.accountClass !== 'string'
+        || (editing && !validVersion(body.expectedVersion))) return null
+      const accountClass = ACCOUNT_CLASSES.find((item) => item === body.accountClass)
+      return accountClass ? { code: body.code, name: body.name, description: body.description, accountClass } : null
+    }
+    router.post('/:companyId/accounts', endpoint(async (request, response, actor) => {
+      const id = companyId(request, response)
+      const input = accountInput(request.body, false)
+      if (!id) return
+      if (!input) return response.status(400).json({ error: 'Invalid account details.' })
+      response.status(201).json({ account: await service.createAccount(actor, id, input) })
+    }))
+    router.patch('/:companyId/accounts/:accountId', endpoint(async (request, response, actor) => {
+      const id = companyId(request, response)
+      const selected = accountId(request, response)
+      const input = accountInput(request.body, true)
+      if (!id || !selected) return
+      if (!input || !object(request.body) || !validVersion(request.body.expectedVersion)) {
+        return response.status(400).json({ error: 'Invalid account update.' })
+      }
+      response.json({ account: await service.editAccount(actor, id, selected, request.body.expectedVersion, input) })
+    }))
+    router.post('/:companyId/accounts/:accountId/archive', endpoint(async (request, response, actor) => {
+      const id = companyId(request, response)
+      const selected = accountId(request, response)
+      if (!id || !selected) return
+      if (!object(request.body) || !exactKeys(request.body, ['expectedVersion']) || !validVersion(request.body.expectedVersion)) {
+        return response.status(400).json({ error: 'A valid account version is required.' })
+      }
+      response.json({ account: await service.archiveAccount(actor, id, selected, request.body.expectedVersion) })
+    }))
+    router.get('/:companyId/account-audit', endpoint(async (request, response, actor) => {
+      const id = companyId(request, response)
+      if (id) response.json({ events: await service.readAccountAudit(actor, id) })
+    }))
+  }
 
   router.get('/:companyId/periods', endpoint(async (request, response, actor) => {
     const id = companyId(request, response)

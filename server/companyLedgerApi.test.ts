@@ -29,6 +29,10 @@ const entry = {
 
 const service: CompanyLedgerApiService = {
   listAccounts: vi.fn<CompanyLedgerApiService['listAccounts']>(async () => []),
+  createAccount: vi.fn(),
+  editAccount: vi.fn(),
+  archiveAccount: vi.fn(),
+  readAccountAudit: vi.fn(async () => []),
   readPeriods: vi.fn<CompanyLedgerApiService['readPeriods']>(async () => []),
   createJournalDraft: vi.fn<CompanyLedgerApiService['createJournalDraft']>(async () => entry),
   editJournalDraft: vi.fn<CompanyLedgerApiService['editJournalDraft']>(async () => entry),
@@ -45,7 +49,7 @@ const service: CompanyLedgerApiService = {
   readJournalAudit: vi.fn<CompanyLedgerApiService['readJournalAudit']>(async () => []),
 }
 
-function createTestApp() {
+function createTestApp(localAccountManagement = false) {
   const app = express()
   app.use(express.json())
   app.use(session({
@@ -72,6 +76,7 @@ function createTestApp() {
   })
   app.use('/api/ledger', createCompanyLedgerApiRouter(service, {
     appOrigin: 'http://localhost:5173',
+    localAccountManagement,
   }))
   return app
 }
@@ -91,6 +96,23 @@ beforeEach(() => {
 })
 
 describe('isolated company ledger API', () => {
+  it('exposes account writes only when explicitly enabled and requires session, CSRF, and valid input', async () => {
+    const body = { code: '7100', name: 'Fictional travel', description: 'Travel', accountClass: 'expense' }
+    const disabled = request.agent(createTestApp())
+    await disabled.get('/test-login').expect(204)
+    await disabled.post(`/api/ledger/${companyId}/accounts`).set('X-CSRF-Token', csrfToken).send(body).expect(404)
+    const app = createTestApp(true)
+    await request(app).post(`/api/ledger/${companyId}/accounts`).send(body).expect(401)
+    const agent = request.agent(app)
+    await agent.get('/test-login').expect(204)
+    await agent.post(`/api/ledger/${companyId}/accounts`).send(body).expect(403)
+    await agent.post(`/api/ledger/${companyId}/accounts`).set('X-CSRF-Token', csrfToken)
+      .send({ ...body, accountClass: 'invalid' }).expect(400)
+    await agent.post(`/api/ledger/${companyId}/accounts`).set('X-CSRF-Token', csrfToken)
+      .send({ ...body, companyId }).expect(400)
+    expect(service.createAccount).not.toHaveBeenCalled()
+  })
+
   it('requires a real authenticated session and rejects development-bypass sessions', async () => {
     const app = createTestApp()
     await request(app).get(`/api/ledger/${companyId}/accounts`).expect(401)

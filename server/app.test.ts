@@ -104,6 +104,10 @@ beforeEach(() => {
 describe('local ledger mounting', () => {
   const service: CompanyLedgerApiService = {
     listAccounts: vi.fn(async () => []),
+    createAccount: vi.fn(),
+    editAccount: vi.fn(),
+    archiveAccount: vi.fn(),
+    readAccountAudit: vi.fn(async () => []),
     readPeriods: vi.fn(async () => []),
     createJournalDraft: vi.fn(),
     editJournalDraft: vi.fn(),

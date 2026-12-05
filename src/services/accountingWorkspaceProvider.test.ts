@@ -2,6 +2,27 @@ import { describe, expect, it } from 'vitest'
 import { createFictionalWorkspaceProvider, WorkspaceError } from './accountingWorkspaceProvider'
 
 describe('fictional accounting workspace provider', () => {
+  it('manages and audits accounts without allowing duplicate or journal-referenced changes', async () => {
+    const provider = createFictionalWorkspaceProvider()
+    const company = 'abc-plumbing'
+    const input = { code: '7200', name: 'Travel', description: 'Fictional costs', accountClass: 'expense' as const }
+    const account = await provider.createAccount!(company, input)
+    await expect(provider.createAccount!(company, { ...input, code: '7201', name: 'travel' })).rejects.toMatchObject({ code: 'CONFLICT' })
+    const changed = await provider.editAccount!(company, account.id, 1, { ...input, name: 'Travel costs' })
+    await expect(provider.archiveAccount!(company, account.id, 1)).rejects.toMatchObject({ code: 'CONFLICT' })
+    const period = (await provider.load(company)).periods.find((item) => item.status === 'open')!
+    const entry = await provider.create(company, { date: period.startDate, memo: 'Test reference', expectedPeriodVersion: period.version, lines: [
+      { accountId: account.id, debitCents: 500, creditCents: 0 },
+      { accountId: `${company}-cash`, debitCents: 0, creditCents: 500 },
+    ] })
+    await provider.remove(company, entry.id, entry.version, 'Fictional cleanup')
+    await expect(provider.archiveAccount!(company, account.id, changed.version)).rejects.toMatchObject({ code: 'CONFLICT' })
+    await expect(provider.editAccount!(company, account.id, changed.version, { ...input, code: '7300' })).rejects.toMatchObject({ code: 'CONFLICT' })
+    expect((await provider.load(company)).accounts.find((item) => item.id === account.id)?.hasJournalReferences).toBe(true)
+    expect((await provider.accountAudit!(company)).map((item) => item.action)).toEqual(['account.update', 'account.create'])
+    expect((await provider.load('green-leaf-landscaping')).accounts.some((item) => item.id === account.id)).toBe(false)
+  })
+
   it('scopes accounts and drafts to each company and protects stored data from caller mutation', async () => {
     const provider = createFictionalWorkspaceProvider()
     const abc = await provider.load('abc-plumbing')

@@ -13,6 +13,9 @@ export type CompanyLedgerAccount = CompanyLedgerScope & {
   accountClass: AccountClass
   status: 'active' | 'inactive'
   version: number
+  description?: string
+  systemManaged?: boolean
+  hasJournalReferences?: boolean
 }
 
 export type CompanyAccountingPeriod = CompanyLedgerScope & {

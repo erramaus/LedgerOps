@@ -63,4 +63,20 @@ describe('accounting workspace API adapter', () => {
     vi.stubGlobal('fetch', vi.fn(async () => response({ events: [{ ...audit, actorId: 'invalid' }] })))
     await expect(api.audit!(company)).rejects.toMatchObject({ code: 'UNAVAILABLE' })
   })
+  it('sends authenticated account changes and rejects malformed or cross-company results', async () => {
+    const managed = { ...account, description: 'Travel', systemManaged: false, hasJournalReferences: false }
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => response({
+      account: init?.method === 'POST' && _url.endsWith('/archive') ? { ...managed, status: 'inactive', version: 2 } : managed,
+    }))
+    vi.stubGlobal('fetch', fetch)
+    setCsrfToken('session-csrf')
+    const api = createAccountingWorkspaceApiProvider()
+    const input = { code: '1000', name: 'Cash', description: 'Travel', accountClass: 'asset' as const }
+    await api.createAccount!(company, input)
+    await api.editAccount!(company, id, 1, input)
+    await api.archiveAccount!(company, id, 1)
+    for (const [, init] of fetch.mock.calls) expect(new Headers(init?.headers).get('X-CSRF-Token')).toBe('session-csrf')
+    vi.stubGlobal('fetch', vi.fn(async () => response({ account: { ...managed, companyId: firm } })))
+    await expect(api.createAccount!(company, input)).rejects.toMatchObject({ code: 'UNAVAILABLE' })
+  })
 })

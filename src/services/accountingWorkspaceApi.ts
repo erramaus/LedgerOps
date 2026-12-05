@@ -11,6 +11,11 @@ const account = (value: unknown, companyId: string): value is CompanyLedgerAccou
   && string(value.id) && uuid.test(value.id) && string(value.code) && string(value.name)
   && ['asset', 'liability', 'equity', 'income', 'cogs', 'expense', 'other_income', 'other_expense'].includes(String(value.accountClass))
   && ['active', 'inactive'].includes(String(value.status)) && version(value.version)
+  && (value.description === undefined || string(value.description))
+  && (value.systemManaged === undefined || typeof value.systemManaged === 'boolean')
+  && (value.hasJournalReferences === undefined || typeof value.hasJournalReferences === 'boolean')
+const managedAccount = (value: unknown, companyId: string): value is CompanyLedgerAccount => account(value, companyId)
+  && typeof value.description === 'string' && typeof value.systemManaged === 'boolean' && typeof value.hasJournalReferences === 'boolean'
 const period = (value: unknown, companyId: string): value is WorkspacePeriod => object(value) && scope(value, companyId)
   && string(value.key) && /^\d{4}-(0[1-9]|1[0-2])$/.test(value.key) && string(value.startDate) && string(value.endDate)
   && ['open', 'closed', 'locked'].includes(String(value.status)) && version(value.version)
@@ -42,8 +47,8 @@ export function createAccountingWorkspaceApiProvider(): AccountingWorkspaceProvi
       const detail = object(body) && string(body.error) ? body.error : ''
       const prefix = code === 'UNAUTHORIZED' ? 'Your session is missing or expired. Sign in again.'
         : code === 'FORBIDDEN' ? 'Access denied. Company permission may have been revoked or the request could not be authorized.'
-          : code === 'CONFLICT' ? 'The record or period changed. Reload before trying again.'
-            : code === 'INVALID' ? 'The journal or request is invalid.'
+          : code === 'CONFLICT' ? 'The request conflicts with the current ledger state.'
+            : code === 'INVALID' ? 'The request is invalid.'
               : code === 'NOT_FOUND' ? 'The requested record was not found.' : 'The accounting service or database is unavailable.'
       throw new WorkspaceError(code, detail ? `${prefix} ${detail}` : prefix)
     }
@@ -68,6 +73,32 @@ export function createAccountingWorkspaceApiProvider(): AccountingWorkspaceProvi
       return { accounts: accounts.accounts, periods: periods.periods, entries: page.entries, nextCursor: page.nextCursor }
     },
     history,
+    async createAccount(companyId, input) {
+      const result = await request(`${path(companyId)}/accounts`, json('POST', input))
+      if (!object(result) || !managedAccount(result.account, companyId)) throw malformed()
+      return result.account
+    },
+    async editAccount(companyId, accountId, expectedVersion, input) {
+      if (!uuid.test(accountId)) throw new WorkspaceError('INVALID', 'Invalid account ID.')
+      const result = await request(`${path(companyId)}/accounts/${accountId}`, json('PATCH', { ...input, expectedVersion }))
+      if (!object(result) || !managedAccount(result.account, companyId) || result.account.id !== accountId) throw malformed()
+      return result.account
+    },
+    async archiveAccount(companyId, accountId, expectedVersion) {
+      if (!uuid.test(accountId)) throw new WorkspaceError('INVALID', 'Invalid account ID.')
+      const result = await request(`${path(companyId)}/accounts/${accountId}/archive`, json('POST', { expectedVersion }))
+      if (!object(result) || !managedAccount(result.account, companyId) || result.account.id !== accountId || result.account.status !== 'inactive') throw malformed()
+      return result.account
+    },
+    async accountAudit(companyId) {
+      const result = await request(`${path(companyId)}/account-audit`)
+      if (!object(result) || !Array.isArray(result.events) || !result.events.every((item: unknown) =>
+        object(item) && string(item.id) && uuid.test(item.id) && string(item.recordId) && uuid.test(item.recordId)
+        && string(item.actorId) && uuid.test(item.actorId) && string(item.action) && object(item.details)
+        && (item.previousVersion === null || version(item.previousVersion))
+        && version(item.resultingVersion) && string(item.createdAt))) throw malformed()
+      return result.events
+    },
     async audit(companyId) {
       const result = await request(`${path(companyId)}/journal-audit`)
       if (!object(result) || !Array.isArray(result.events) || !result.events.every((item: unknown) =>

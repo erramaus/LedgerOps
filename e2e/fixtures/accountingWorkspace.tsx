@@ -16,7 +16,11 @@ const provider: AccountingWorkspaceProvider = {
       await new Promise((resolve) => setTimeout(resolve, 200))
       throw new WorkspaceError('FORBIDDEN', 'This company is unavailable.')
     }
-    return base.load(companyId)
+    const data = await base.load(companyId)
+    if (mode === 'local-old') {
+      data.accounts = data.accounts.map(({ description: _description, systemManaged: _systemManaged, hasJournalReferences: _hasReferences, ...account }) => account)
+    }
+    return data
   },
   async create(companyId, input) {
     if (mode === 'conflict') throw new WorkspaceError('CONFLICT', 'This draft changed. Reload before saving.')
@@ -83,5 +87,5 @@ if (mode === 'api' || mode === 'switch') {
   const companyId = new URLSearchParams(location.search).get('company') ?? ''
   reactRoot.render(<ProviderSwitch initialMode={mode === 'api' ? 'api' : 'fictional'} companyId={companyId} />)
 } else {
-  reactRoot.render(<AccountingWorkspace companyId="abc-plumbing" companyName="ABC Plumbing" provider={provider} />)
+  reactRoot.render(<AccountingWorkspace companyId="abc-plumbing" companyName="ABC Plumbing" provider={provider} mode={mode === 'local-old' ? 'local-api' : 'fictional'} />)
 }

@@ -16,7 +16,8 @@ import {
   COMPANY_LEDGER_CONTEXT_SETTING,
   createCompanyLedgerContextToken,
 } from './companyLedgerContext.js'
-import { runMigrations } from './migrations.js'
+import { migrations, runMigrations } from './migrations.js'
+import { localAccountingMigration } from './localAccountingMigration.js'
 import { createCompanyLedgerApiRouter } from './companyLedgerApi.js'
 import { createIsolatedSchema, decideFromEnvironment, type IsolatedSchema } from './testDatabase.js'
 
@@ -45,7 +46,7 @@ afterEach(async () => {
   }
 })
 
-async function setup() {
+async function setup(localAccounts = false) {
   if (!database.ok) throw new Error('A safe PostgreSQL test database is required.')
   const schema = await createIsolatedSchema(database.url)
   const admin = new pg.Pool({ connectionString: schema.url, max: 8 })
@@ -54,7 +55,7 @@ async function setup() {
   let app: pg.Pool | undefined
   let service: PostgresCompanyLedgerService | undefined
   try {
-    await runMigrations(admin)
+    await runMigrations(admin, localAccounts ? [...migrations, localAccountingMigration] : migrations)
     const contextSecret = randomBytes(32)
     await admin.query(
       'INSERT INTO ledgerops_context_keys(key_id,key_value) VALUES(1,$1)',
@@ -141,6 +142,14 @@ async function setup() {
     )
     await admin.query(`GRANT SELECT, INSERT, UPDATE ON company_ledger_settings TO ${pg.escapeIdentifier(role)}`)
     await admin.query(`GRANT SELECT, UPDATE ON company_ledger_accounts TO ${pg.escapeIdentifier(role)}`)
+    if (localAccounts) {
+      await admin.query(`GRANT INSERT ON company_ledger_accounts TO ${pg.escapeIdentifier(role)}`)
+      await admin.query(`GRANT SELECT ON ledgerops_local_system_accounts TO ${pg.escapeIdentifier(role)}`)
+      await admin.query(
+        'INSERT INTO ledgerops_local_system_accounts(firm_id,company_id,account_id) VALUES($1,$2,$3)',
+        [firmId, companyId, debitAccountId],
+      )
+    }
     await admin.query(`GRANT SELECT, INSERT, UPDATE ON company_accounting_periods TO ${pg.escapeIdentifier(role)}`)
     await admin.query(`GRANT SELECT, INSERT, UPDATE ON company_journal_entries TO ${pg.escapeIdentifier(role)}`)
     await admin.query(`GRANT SELECT, INSERT, DELETE ON company_journal_lines TO ${pg.escapeIdentifier(role)}`)
@@ -151,7 +160,7 @@ async function setup() {
     appUrl.username = role
     appUrl.password = password
     app = new pg.Pool({ connectionString: appUrl.toString(), max: 8 })
-    service = new PostgresCompanyLedgerService(appUrl.toString(), () => new Date(), contextSecret)
+    service = new PostgresCompanyLedgerService(appUrl.toString(), () => new Date(), contextSecret, localAccounts)
     const resource = { schema, admin, app, service, role, contextSecret }
     active.push(resource)
     return {
@@ -279,6 +288,104 @@ describe('company ledger service input validation', () => {
 })
 
 describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
+  it('manages local accounts through authenticated API transactions with isolation, audit, and reference protection', async () => {
+    const fixture = await setup(true)
+    const owner = fixture.actorFor(fixture.ownerId, fixture.ownerSubject)
+    const viewer = fixture.actorFor(fixture.viewerId, fixture.viewerSubject)
+    const app = express()
+    app.use(express.json())
+    app.use(session({ secret: 'fictional-account-test-session', resave: false, saveUninitialized: false }))
+    app.get('/test-login', (req, res) => {
+      req.session.user = { sub: fixture.ownerSubject, email: 'fictional@example.invalid' }
+      req.session.ownerIdentity = { issuer: fixture.issuer, firmId: fixture.firmId, userId: fixture.ownerId }
+      req.session.authenticatedAt = Date.now()
+      req.session.csrfToken = 'fictional-csrf-token'
+      res.sendStatus(204)
+    })
+    app.use('/api/ledger', createCompanyLedgerApiRouter(fixture.service, { appOrigin: 'http://localhost:5173', localAccountManagement: true }))
+    const agent = request.agent(app)
+    const base = `/api/ledger/${fixture.companyId}`
+    const csrf = { 'X-CSRF-Token': 'fictional-csrf-token' }
+    const input = { code: '7100', name: 'Fictional travel', description: 'Travel costs', accountClass: 'expense' as const }
+    await agent.post(`${base}/accounts`).send(input).expect(401)
+    await agent.get('/test-login').expect(204)
+    await agent.post(`${base}/accounts`).send(input).expect(403)
+    await agent.post(`${base}/accounts`).set(csrf).send({ ...input, code: 'bad number' }).expect(400)
+    await agent.post(`${base}/accounts`).set(csrf).send({ ...input, accountClass: 'unknown' }).expect(400)
+    await expect(fixture.service.createAccount(viewer, fixture.companyId, input)).rejects.toMatchObject({ code: 'FORBIDDEN' })
+    await expect(fixture.service.createAccount(owner, randomUUID(), input)).rejects.toMatchObject({ code: 'FORBIDDEN' })
+
+    const created = (await agent.post(`${base}/accounts`).set(csrf).send(input).expect(201)).body.account
+    await agent.post(`${base}/accounts`).set(csrf).send({ ...input, name: 'Another name' }).expect(409)
+    await agent.post(`${base}/accounts`).set(csrf).send({ ...input, code: '7101', name: 'fictional TRAVEL' }).expect(409)
+    const edited = (await agent.patch(`${base}/accounts/${created.id}`).set(csrf)
+      .send({ ...input, name: 'Fictional travel edited', description: 'Updated costs', expectedVersion: 1 }).expect(200)).body.account
+    expect(edited).toMatchObject({ name: 'Fictional travel edited', description: 'Updated costs', version: 2 })
+    await agent.patch(`${base}/accounts/${created.id}`).set(csrf).send({ ...input, expectedVersion: 1 }).expect(409)
+    const fresh = new PostgresCompanyLedgerService(fixture.app.options.connectionString!, () => new Date(), fixture.contextSecret, true)
+    try {
+      expect(await fresh.listAccounts(owner, fixture.companyId)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: created.id, name: edited.name, description: edited.description, version: 2 }),
+      ]))
+    } finally { await fresh.close() }
+    await agent.post(`${base}/accounts/${created.id}/archive`).set(csrf).send({ expectedVersion: 2 }).expect(200)
+    await expect(runMigrations(fixture.admin, [...migrations, localAccountingMigration])).resolves.toEqual([])
+    expect(await fixture.service.listAccounts(owner, fixture.companyId)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: created.id, name: edited.name, description: edited.description, status: 'inactive' }),
+    ]))
+    const audit = (await agent.get(`${base}/account-audit`).expect(200)).body.events
+    expect(audit.filter((event: { recordId: string }) => event.recordId === created.id)
+      .map((event: { action: string }) => event.action)).toEqual(['account.archive', 'account.update', 'account.create'])
+
+    const accounts = await fixture.service.listAccounts(owner, fixture.companyId)
+    const system = accounts.find((account) => account.id === fixture.debitAccountId)!
+    expect(system.systemManaged).toBe(true)
+    const updatedSystem = await fixture.service.editAccount(owner, fixture.companyId, system.id, system.version, {
+      code: system.code, name: system.name, description: 'Protected account description', accountClass: system.accountClass,
+    })
+    expect(updatedSystem.description).toBe('Protected account description')
+    await expect(fixture.service.archiveAccount(owner, fixture.companyId, system.id, updatedSystem.version)).rejects.toMatchObject({ code: 'CONFLICT' })
+    await expect(fixture.service.editAccount(owner, fixture.companyId, system.id, updatedSystem.version, {
+      code: '9999', name: system.name, description: '', accountClass: system.accountClass,
+    })).rejects.toMatchObject({ code: 'CONFLICT' })
+    await fixture.service.provisionPeriods(owner, fixture.companyId, '2025-01', '2025-01')
+    const used = await fixture.service.createAccount(owner, fixture.companyId, { ...input, code: '7102', name: 'Fictional referenced' })
+    const draft = await fixture.service.createJournalDraft(owner, fixture.companyId, {
+      date: '2025-01-15', memo: 'Reference check', expectedPeriodVersion: 1,
+      lines: lines(used.id, fixture.creditAccountId),
+    })
+    expect((await fixture.service.listAccounts(owner, fixture.companyId)).find((account) => account.id === used.id)?.hasJournalReferences).toBe(true)
+    await expect(fixture.service.archiveAccount(owner, fixture.companyId, used.id, used.version)).rejects.toMatchObject({ code: 'CONFLICT' })
+    await expect(fixture.service.editAccount(owner, fixture.companyId, used.id, used.version, {
+      ...input, code: '7200', name: used.name,
+    })).rejects.toMatchObject({ code: 'CONFLICT' })
+    const renamed = await fixture.service.editAccount(owner, fixture.companyId, used.id, used.version, {
+      ...input, code: used.code, name: 'Referenced renamed', description: 'Allowed description',
+    })
+    expect(renamed).toMatchObject({ name: 'Referenced renamed', version: 2 })
+    await fixture.service.softDeleteJournalDraft(owner, fixture.companyId, draft.id, draft.version, 'Fictional cleanup')
+    await expect(fixture.service.archiveAccount(owner, fixture.companyId, used.id, renamed.version)).rejects.toMatchObject({ code: 'CONFLICT' })
+    const client = await fixture.app.connect()
+    try {
+      await client.query('BEGIN')
+      await expect(assertCompanyLedgerRuntimeRole(client)).rejects.toThrow()
+      await assertCompanyLedgerRuntimeRole(client, { localAccountManagement: true })
+      await client.query('SELECT set_config($1,$2,true)', [COMPANY_LEDGER_CONTEXT_SETTING, databaseContext(fixture, fixture.companyId, fixture.ownerId, fixture.ownerSubject)])
+      await expect(client.query(
+        'DELETE FROM ledgerops_local_system_accounts WHERE firm_id=$1 AND company_id=$2',
+        [fixture.firmId, fixture.companyId],
+      )).rejects.toMatchObject({ code: '42501' })
+      await client.query('ROLLBACK')
+      await client.query('BEGIN')
+      await client.query('SELECT set_config($1,$2,true)', [COMPANY_LEDGER_CONTEXT_SETTING, databaseContext(fixture, fixture.companyId, fixture.ownerId, fixture.ownerSubject)])
+      await expect(client.query(
+        `UPDATE company_ledger_accounts SET status='inactive',updated_by=$4,version=version+1
+         WHERE firm_id=$1 AND company_id=$2 AND id=$3`,
+        [fixture.firmId, fixture.companyId, used.id, fixture.ownerId],
+      )).rejects.toMatchObject({ code: '23514' })
+    } finally { await client.query('ROLLBACK'); client.release() }
+  })
+
   it('persists authenticated API drafts with authorization, CSRF, audit and revocation', async () => {
     const fixture = await setup()
     const owner = fixture.actorFor(fixture.ownerId, fixture.ownerSubject)

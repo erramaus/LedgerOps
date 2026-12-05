@@ -14,6 +14,7 @@ export function AccountingWorkspaceSelector({ company, devBypass }: {
   const [mode, setMode] = useState<'fictional' | 'connected'>('fictional')
   const [connected, setConnected] = useState<{ id: string; name: string } | null>(null)
   const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
 
   useEffect(() => {
     if (mode !== 'connected') return
@@ -24,7 +25,13 @@ export function AccountingWorkspaceSelector({ company, devBypass }: {
       const session = await authService.getSession()
       if (!session.authenticated || session.devBypass || devBypass) throw new Error('A real authenticated session is required.')
       const response = await apiFetch('/api/local-ledger/company')
-      if (!response.ok) throw new Error('The local company is unavailable or access was denied.')
+      if (!response.ok) {
+        if (response.status === 401) throw new Error('Your session has expired. Sign in again.')
+        if (response.status === 403) throw new Error('Access to the local company was denied. Check your company permissions.')
+        if (response.status === 404) throw new Error('The local accounting endpoint is unavailable. Start the local accounting launcher.')
+        if (response.status === 503) throw new Error('The local accounting service is unavailable. Restart the local launcher and check its terminal if the problem continues.')
+        throw new Error('The local company could not be loaded. Check the local server.')
+      }
       const value: unknown = await response.json()
       if (!value || typeof value !== 'object' || !('id' in value) || typeof value.id !== 'string'
         || !uuid.test(value.id) || !('name' in value) || typeof value.name !== 'string') {
@@ -34,7 +41,7 @@ export function AccountingWorkspaceSelector({ company, devBypass }: {
     }
     load().catch((failure: unknown) => { if (active) setError(failure instanceof Error ? failure.message : 'The local workspace is unavailable.') })
     return () => { active = false }
-  }, [mode, devBypass])
+  }, [mode, devBypass, retry])
 
   return <>
     <label>Workspace data provider
@@ -46,7 +53,7 @@ export function AccountingWorkspaceSelector({ company, devBypass }: {
     {mode === 'fictional'
       ? company ? <AccountingWorkspace key={company.id} companyId={company.id} companyName={company.name} />
         : <div className="data-state-message">Select a company above to open its fictional accounting workspace.</div>
-      : error ? <div role="alert" className="data-state-message error">{error}</div>
+      : error ? <div role="alert" className="data-state-message error">{error} <button type="button" className="text-button" onClick={() => setRetry((value) => value + 1)}>Try again</button></div>
         : connected ? <AccountingWorkspace key={connected.id} companyId={connected.id} companyName={connected.name} provider={apiProvider} mode="local-api" />
           : <p role="status">Checking local company access...</p>}
   </>

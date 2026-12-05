@@ -8,6 +8,19 @@ This development-only workspace has two separate sources:
   Keycloak OIDC login. Journal drafts and audit events persist. Only fictional
   data is permitted. Posting is disabled and QuickBooks is not connected.
 
+  The **Accounts** tab can create and edit accounts, filter by number, name,
+  description, type or status, and archive eligible accounts. Account numbers
+  must start with a letter or digit and use at most 40 letters, digits or
+  `.`, `_`, `:`, `-`. Names are required and unique within the company,
+  case-insensitively; numbers are also unique, including archived accounts.
+  Descriptions are optional. The two originally seeded accounts are protected
+  system accounts. System accounts and accounts referenced by any journal line,
+  including a soft-deleted draft, cannot be archived or have their number or
+  type changed; their names and descriptions remain editable. Account changes
+  are recorded atomically and the latest 100 are displayed in account history.
+  Owners and bookkeepers with an active company grant can make changes;
+  client viewers can only read. Preview changes are temporary.
+
 ## Start the connected development environment
 
 Requirements: Windows, Node.js and installed project dependencies, Docker
@@ -40,6 +53,16 @@ do not reset ledger records or restore revoked memberships. The seeded open
 periods span 12 months before through 24 months after initial setup; dates
 outside that range require separate administrative provisioning.
 
+On the next launcher start, an additional **local-only** migration adds account
+descriptions, protected seed-account markers and duplicate-name enforcement.
+It is not registered in the normal production migration list. An existing
+workspace with duplicate account names cannot be upgraded until those
+duplicates are resolved; the migration rolls back rather than altering the
+records. The local workspace then has migration version 13, so use this
+launcher rather than the standard migration CLI against that database.
+The local runtime role receives account-insert permission; the normal runtime
+role check still rejects that permission outside local account management.
+
 Local generated development credentials and the Keycloak realm import are
 stored outside Git under `%LOCALAPPDATA%\LedgerOps\accounting-dev`. The
 Keycloak database is in the named Docker volume
@@ -54,6 +77,14 @@ Keycloak containers remain available for the next start. Stopping either
 container does not remove its volume. The connected Journal History displays
 up to the latest 100 journal audit events, including soft-deletion reasons.
 
+If Connected PostgreSQL reports that the local accounting service is
+unavailable after an account-management upgrade, stop the **old** launcher
+that owns ports 3001 and 5173 and start the launcher above again. An older API
+rejects the new account-insert grant by design, even after the database
+migration succeeds. Do not remove the grant or bypass the role check. A 403
+instead means company access was denied; check the user's active membership
+and company grant.
+
 The flag is read at Vite startup. It enables the interface only for a Vite
 development server in development or E2E mode with `NODE_ENV=development`.
 Builds and preview servers cannot enable it, even when the flag is set.
@@ -63,8 +94,9 @@ QuickBooks mode never displays the fictional records.
 
 With ports 3001 and 5173 free, the following prompts for the same fictional
 user password and runs the actual Keycloak and PostgreSQL browser workflow,
-including an API server restart. It creates and then soft-deletes only its
-own uniquely named test draft; its audit events remain.
+including an API server restart. It creates and then soft-deletes its uniquely
+named test draft and creates and archives its uniquely numbered test account.
+The archived account and audit events remain.
 
 ```powershell
 $secure = Read-Host 'Local fictional user password (at least 12 characters)' -AsSecureString

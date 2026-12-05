@@ -205,6 +205,7 @@ if (!companyLedgerServiceSuite) {
 }
 const companyLedgerServiceAssertions = companyLedgerServiceSuite.assertionResults ?? []
 const requiredCompanyLedgerServiceTitles = [
+  'manages local accounts through authenticated API transactions with isolation, audit, and reference protection',
   'persists authenticated API drafts with authorization, CSRF, audit and revocation',
   'rejects missing, bypass-only, and expired authentication sessions',
   'rejects invalid journal dates and impossible history cursors before database access',
