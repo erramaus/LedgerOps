@@ -18,6 +18,7 @@ import {
 } from './companyLedgerContext.js'
 import { migrations, runMigrations } from './migrations.js'
 import { localAccountingMigration } from './localAccountingMigration.js'
+import { localJournalMigration } from './localJournalMigration.js'
 import { createCompanyLedgerApiRouter } from './companyLedgerApi.js'
 import { createIsolatedSchema, decideFromEnvironment, type IsolatedSchema } from './testDatabase.js'
 
@@ -46,7 +47,7 @@ afterEach(async () => {
   }
 })
 
-async function setup(localAccounts = false) {
+async function setup(localAccounts = false, journalMigration = true) {
   if (!database.ok) throw new Error('A safe PostgreSQL test database is required.')
   const schema = await createIsolatedSchema(database.url)
   const admin = new pg.Pool({ connectionString: schema.url, max: 8 })
@@ -55,7 +56,9 @@ async function setup(localAccounts = false) {
   let app: pg.Pool | undefined
   let service: PostgresCompanyLedgerService | undefined
   try {
-    await runMigrations(admin, localAccounts ? [...migrations, localAccountingMigration] : migrations)
+    await runMigrations(admin, localAccounts
+      ? [...migrations, localAccountingMigration, ...(journalMigration ? [localJournalMigration] : [])]
+      : migrations)
     const contextSecret = randomBytes(32)
     await admin.query(
       'INSERT INTO ledgerops_context_keys(key_id,key_value) VALUES(1,$1)',
@@ -329,7 +332,7 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
       ]))
     } finally { await fresh.close() }
     await agent.post(`${base}/accounts/${created.id}/archive`).set(csrf).send({ expectedVersion: 2 }).expect(200)
-    await expect(runMigrations(fixture.admin, [...migrations, localAccountingMigration])).resolves.toEqual([])
+    await expect(runMigrations(fixture.admin, [...migrations, localAccountingMigration, localJournalMigration])).resolves.toEqual([])
     expect(await fixture.service.listAccounts(owner, fixture.companyId)).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: created.id, name: edited.name, description: edited.description, status: 'inactive' }),
     ]))
@@ -580,6 +583,118 @@ describe.skipIf(!database.ok)('PostgreSQL company ledger service', () => {
       { action: 'journal.update', previous_version: 1, resulting_version: 2 },
       { action: 'journal.delete', previous_version: 2, resulting_version: 3 },
     ])
+  })
+
+  it('searches journal history across pages within the authorized company', async () => {
+    const fixture = await setup()
+    const owner = fixture.actorFor(fixture.ownerId, fixture.ownerSubject)
+    await fixture.service.provisionPeriods(owner, fixture.companyId, '2025-01', '2025-01')
+    const create = (date: string, memo: string) => fixture.service.createJournalDraft(owner, fixture.companyId, {
+      date, memo, expectedPeriodVersion: 1, lines: [
+        { accountId: fixture.debitAccountId, debitCents: 10, creditCents: 0, memo: 'First fictional line' },
+        { accountId: fixture.debitAccountId, debitCents: 20, creditCents: 0, memo: 'Second fictional line' },
+        { accountId: fixture.creditAccountId, debitCents: 0, creditCents: 30, memo: 'Third fictional line' },
+      ],
+    })
+
+    const older = await create('2025-01-10', 'Fictional travel % reimbursement')
+    const newer = await create('2025-01-20', 'Fictional TRAVEL % purchase')
+    await create('2025-01-25', 'Fictional other entry')
+    const first = await fixture.service.readJournalHistory(owner, fixture.companyId, { search: ' travel % ', limit: 1 })
+    expect(first.entries.map((entry) => entry.id)).toEqual([newer.id])
+    expect(first.entries[0].lines.map((line) => [line.debitCents, line.creditCents, line.memo])).toEqual([
+      [10, 0, 'First fictional line'], [20, 0, 'Second fictional line'], [0, 30, 'Third fictional line'],
+    ])
+    expect(first.nextCursor).not.toBeNull()
+    const second = await fixture.service.readJournalHistory(owner, fixture.companyId, { search: 'travel %', limit: 1, before: first.nextCursor! })
+    expect(second.entries.map((entry) => entry.id)).toEqual([older.id])
+    expect(second.nextCursor).toBeNull()
+    expect((await fixture.service.readJournalHistory(owner, fixture.companyId, { search: '2025-01-10' })).entries.map((entry) => entry.id)).toEqual([older.id])
+    expect((await fixture.service.readJournalHistory(owner, fixture.companyId, { search: '_' })).entries).toEqual([])
+    await expect(fixture.service.readJournalHistory(owner, randomUUID(), { search: 'travel' })).rejects.toMatchObject({ code: 'FORBIDDEN' })
+    await expect(fixture.service.readJournalHistory(owner, fixture.companyId, { search: 'x'.repeat(201) })).rejects.toMatchObject({ code: 'INVALID' })
+    await expect(fixture.service.readJournalHistory(owner, fixture.companyId, { search: 'a\0b' })).rejects.toMatchObject({ code: 'INVALID' })
+  })
+
+  it('upgrades an existing local draft without changing its lines or audit', async () => {
+    const fixture = await setup(true, false)
+    const owner = fixture.actorFor(fixture.ownerId, fixture.ownerSubject)
+    await fixture.service.provisionPeriods(owner, fixture.companyId, '2025-01', '2025-01')
+    const id = randomUUID()
+    const client = await fixture.app.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query('SELECT set_config($1,$2,true)', [COMPANY_LEDGER_CONTEXT_SETTING, databaseContext(fixture, fixture.companyId, fixture.ownerId, fixture.ownerSubject)])
+      await client.query("INSERT INTO company_journal_entries(firm_id,company_id,id,period_key,entry_date,memo,entry_kind,created_by,updated_by) VALUES($1,$2,$3,'2025-01','2025-01-15','Existing fictional draft','manual',$4,$4)", [fixture.firmId, fixture.companyId, id, fixture.ownerId])
+      for (const [index, item] of lines(fixture.debitAccountId, fixture.creditAccountId).entries()) {
+        await client.query('INSERT INTO company_journal_lines(firm_id,company_id,entry_id,line_id,line_number,account_id,debit_cents,credit_cents,memo) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)', [fixture.firmId, fixture.companyId, id, randomUUID(), index + 1, item.accountId, item.debitCents, item.creditCents, item.memo])
+      }
+      await client.query("INSERT INTO company_ledger_audit(id,firm_id,company_id,record_type,record_id,actor_id,action,previous_version,resulting_version) VALUES($1,$2,$3,'journal-entry',$4,$5,'journal.draft',NULL,1)", [randomUUID(), fixture.firmId, fixture.companyId, id, fixture.ownerId])
+      await client.query('COMMIT')
+    } finally { client.release() }
+    await expect(runMigrations(fixture.admin, [...migrations, localAccountingMigration, localJournalMigration])).resolves.toEqual([14])
+    await expect(runMigrations(fixture.admin, [...migrations, localAccountingMigration, localJournalMigration])).resolves.toEqual([])
+    const result = await fixture.service.readJournalHistory(owner, fixture.companyId)
+    expect(result.entries).toMatchObject([{ id, reference: null, memo: 'Existing fictional draft', version: 1, lines: lines(fixture.debitAccountId, fixture.creditAccountId) }])
+    const audit = await fixture.service.readJournalAudit(owner, fixture.companyId)
+    expect(audit).toMatchObject([{ recordId: id, action: 'journal.draft', resultingVersion: 1 }])
+  })
+
+  it('reserves references and moves drafts only between open periods with audit', async () => {
+    const fixture = await setup(true)
+    const owner = fixture.actorFor(fixture.ownerId, fixture.ownerSubject)
+    const viewer = fixture.actorFor(fixture.viewerId, fixture.viewerSubject)
+    await fixture.service.provisionPeriods(owner, fixture.companyId, '2025-01', '2025-03')
+    const client = await fixture.app.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query('SELECT set_config($1,$2,true)', [COMPANY_LEDGER_CONTEXT_SETTING, databaseContext(fixture, fixture.companyId, fixture.ownerId, fixture.ownerSubject)])
+      await client.query("UPDATE company_accounting_periods SET status='closed', transition_reason='Fictional close', updated_by=$3, version=version+1 WHERE firm_id=$1 AND company_id=$2 AND period_key='2025-03'", [fixture.firmId, fixture.companyId, fixture.ownerId])
+      await client.query("INSERT INTO company_ledger_audit(id,firm_id,company_id,record_type,record_id,actor_id,action,previous_version,resulting_version) VALUES($1,$2,$3,'period','2025-03',$4,'period.close',1,2)", [randomUUID(), fixture.firmId, fixture.companyId, fixture.ownerId])
+      await client.query('COMMIT')
+    } finally { client.release() }
+    const draftLines = lines(fixture.debitAccountId, fixture.creditAccountId)
+    const create = (reference: string) => fixture.service.createJournalDraft(owner, fixture.companyId, {
+      date: '2025-01-15', reference, memo: 'Fictional reference test', expectedPeriodVersion: 1, lines: draftLines,
+    })
+    const created = await create('JE-0001')
+    const privileges = await fixture.app.query("SELECT has_table_privilege(current_user, 'ledgerops_local_journal_references', 'SELECT,INSERT,UPDATE,DELETE') AS allowed")
+    expect(privileges.rows[0].allowed).toBe(false)
+    await expect(create('je-0001')).rejects.toMatchObject({ code: 'CONFLICT' })
+    await expect(create('invalid reference')).rejects.toMatchObject({ code: 'INVALID' })
+    const edit = { expectedVersion: 1, date: '2025-02-05', expectedPeriodVersion: 1, reference: 'JE-0002', memo: created.memo, lines: draftLines }
+    await expect(fixture.service.editJournalDraft(viewer, fixture.companyId, created.id, edit)).rejects.toMatchObject({ code: 'FORBIDDEN' })
+    await expect(fixture.service.editJournalDraft(owner, fixture.companyId, created.id, { ...edit, date: '2025-02-30' })).rejects.toMatchObject({ code: 'INVALID' })
+    await expect(fixture.service.editJournalDraft(owner, fixture.companyId, created.id, { ...edit, date: '2025-03-01' })).rejects.toMatchObject({ code: 'CONFLICT' })
+    await expect(fixture.service.editJournalDraft(owner, fixture.companyId, created.id, { ...edit, expectedPeriodVersion: 2 })).rejects.toMatchObject({ code: 'CONFLICT' })
+    const direct = await fixture.app.connect()
+    try {
+      await direct.query('BEGIN')
+      await direct.query('SELECT set_config($1,$2,true)', [COMPANY_LEDGER_CONTEXT_SETTING, databaseContext(fixture, fixture.companyId, fixture.ownerId, fixture.ownerSubject)])
+      await expect(direct.query("UPDATE company_journal_entries SET entry_date='2025-03-01', period_key='2025-03', version=version+1, updated_by=$4 WHERE firm_id=$1 AND company_id=$2 AND id=$3", [fixture.firmId, fixture.companyId, created.id, fixture.ownerId])).rejects.toMatchObject({ code: '23514' })
+      await direct.query('ROLLBACK')
+    } finally { direct.release() }
+    const updated = await fixture.service.editJournalDraft(owner, fixture.companyId, created.id, edit)
+    expect(updated).toMatchObject({ date: '2025-02-05', periodKey: '2025-02', reference: 'JE-0002', version: 2 })
+    expect(updated.lines.map(({ accountId, debitCents, creditCents, memo }) => ({ accountId, debitCents, creditCents, memo }))).toEqual(draftLines)
+    await expect(create('JE-0001')).rejects.toMatchObject({ code: 'CONFLICT' })
+    await expect(fixture.service.editJournalDraft(owner, fixture.companyId, created.id, edit)).rejects.toMatchObject({ code: 'CONFLICT' })
+    const history = await fixture.service.readJournalHistory(owner, fixture.companyId, { search: 'je-0002' })
+    expect(history.entries).toMatchObject([{ id: created.id, reference: 'JE-0002', date: '2025-02-05' }])
+    const audit = await fixture.admin.query("SELECT details FROM company_ledger_audit WHERE record_type='journal-entry' AND record_id=$1 AND action='journal.update'", [created.id])
+    expect(audit.rows[0].details).toMatchObject({ previous: { date: '2025-01-15', reference: 'JE-0001' }, current: { date: '2025-02-05', reference: 'JE-0002' } })
+    await fixture.service.softDeleteJournalDraft(owner, fixture.companyId, created.id, 2, 'Fictional verification')
+    await expect(create('je-0002')).rejects.toMatchObject({ code: 'CONFLICT' })
+    const otherCompany = randomUUID()
+    await fixture.admin.query('INSERT INTO firm_clients(id,firm_id,name) VALUES($1,$2,$3)', [otherCompany, fixture.firmId, 'Other fictional company'])
+    await fixture.admin.query("INSERT INTO client_memberships(firm_id,client_id,user_id,status) VALUES($1,$2,$3,'active')", [fixture.firmId, otherCompany, fixture.ownerId])
+    const cash = await fixture.service.createAccount(owner, otherCompany, { code: '1000', name: 'Cash', description: '', accountClass: 'asset' })
+    const equity = await fixture.service.createAccount(owner, otherCompany, { code: '3000', name: 'Equity', description: '', accountClass: 'equity' })
+    await fixture.service.provisionPeriods(owner, otherCompany, '2025-01', '2025-01')
+    await expect(fixture.service.createJournalDraft(owner, otherCompany, { date: '2025-01-15', reference: 'je-0002', memo: 'Other company draft', expectedPeriodVersion: 1, lines: lines(cash.id, equity.id) })).resolves.toMatchObject({ reference: 'je-0002' })
+    const competing = await Promise.allSettled([create('JE-RACE'), create('je-race')])
+    expect(competing.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    expect(competing.filter((result) => result.status === 'rejected')).toHaveLength(1)
   })
 
   it('rejects unbalanced, invalid, stale-period, and cross-company draft commands', async () => {

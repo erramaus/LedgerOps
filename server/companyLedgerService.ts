@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import pg from 'pg'
 import {
   MAX_COMPANY_JOURNAL_TOTAL_CENTS,
+  validJournalReference,
   validateCompanyJournalDraft,
   type CompanyAccountingPeriod,
   type CompanyJournalEntry,
@@ -66,6 +67,7 @@ export type JournalLineInput = {
 
 export type CreateJournalDraftInput = {
   date: string
+  reference?: string | null
   memo: string
   expectedPeriodVersion: number
   lines: JournalLineInput[]
@@ -73,6 +75,9 @@ export type CreateJournalDraftInput = {
 
 export type EditJournalDraftInput = {
   expectedVersion: number
+  date?: string
+  expectedPeriodVersion?: number
+  reference?: string | null
   memo: string
   lines: JournalLineInput[]
 }
@@ -88,6 +93,10 @@ export type CompanyLedgerAuditEvent = {
   actorId: string
   action: string
   memo: string | null
+  date: string | null
+  previousDate: string | null
+  reference: string | null
+  previousReference: string | null
   reason: string | null
   previousVersion: number | null
   resultingVersion: number
@@ -118,6 +127,7 @@ type JournalRow = {
   period_key: string
   entry_date: Date | string
   memo: string
+  reference?: string | null
   status: 'draft' | 'posted' | 'deleted'
   version: number
   created_at: Date | string
@@ -150,6 +160,9 @@ function dbFailure(error: unknown): CompanyLedgerServiceError | null {
     return new CompanyLedgerServiceError('FORBIDDEN', 'Company ledger access denied.', { cause: error })
   }
   if (error.code === '23505' || error.code === '40001' || error.code === '40P01') {
+    if (error.code === '23505' && error.constraint === 'company_journal_local_reference') {
+      return new CompanyLedgerServiceError('CONFLICT', 'This journal reference is already used by this company.')
+    }
     if (error.code === '23505' && typeof error.constraint === 'string'
       && (error.constraint === 'company_ledger_accounts_local_name' || error.constraint.includes('normalized_code'))) {
       return new CompanyLedgerServiceError('CONFLICT', 'An account with this number or name already exists.')
@@ -293,6 +306,7 @@ function mapJournal(
     id: row.id,
     periodKey: row.period_key,
     date: isoDate(row.entry_date),
+    ...(row.reference !== undefined ? { reference: row.reference } : {}),
     memo: row.memo,
     status: row.status,
     version: row.version,
@@ -511,7 +525,7 @@ export class PostgresCompanyLedgerService {
 
   private async loadDraft(client: pg.PoolClient, actor: AuthorizedActor, companyId: string, entryId: string, lock = false) {
     const result = await client.query<JournalRow>(
-      `SELECT id, period_key, entry_date, memo, status, version, created_at, updated_at
+      `SELECT id, period_key, entry_date, memo, status, version, created_at, updated_at${this.localAccountManagement ? ', reference' : ''}
        FROM company_journal_entries
        WHERE firm_id = $1 AND company_id = $2 AND id = $3 ${lock ? 'FOR UPDATE' : 'FOR SHARE'}`,
       [actor.firmId, companyId, entryId],
@@ -811,6 +825,10 @@ export class PostgresCompanyLedgerService {
     if (!isValidIsoDate(input.date)) {
       throw new CompanyLedgerServiceError('INVALID', 'Invalid journal date.')
     }
+    if (input.reference !== undefined && (!this.localAccountManagement
+      || (input.reference !== null && (typeof input.reference !== 'string' || !validJournalReference(input.reference))))) {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid journal reference.')
+    }
     const id = randomUUID()
     const now = this.now().toISOString()
     return this.transaction(async (client) => {
@@ -832,13 +850,15 @@ export class PostgresCompanyLedgerService {
       }
       await client.query(
         `INSERT INTO company_journal_entries
-         (firm_id, company_id, id, period_key, entry_date, memo, entry_kind, created_by, updated_by)
-         VALUES ($1,$2,$3,$4,$5,$6,'manual',$7,$7)`,
-        [identity.firmId, companyId, id, input.date.slice(0, 7), input.date, input.memo.trim(), identity.userId],
+         (firm_id, company_id, id, period_key, entry_date, memo, entry_kind, created_by, updated_by${this.localAccountManagement ? ', reference' : ''})
+         VALUES ($1,$2,$3,$4,$5,$6,'manual',$7,$7${this.localAccountManagement ? ',$8' : ''})`,
+        [identity.firmId, companyId, id, input.date.slice(0, 7), input.date, input.memo.trim(), identity.userId,
+          ...(this.localAccountManagement ? [input.reference || null] : [])],
       )
       const entry = await this.replaceLines(client, identity, companyId, id, input.lines)
       await this.audit(client, identity, companyId, 'journal-entry', id, 'journal.draft', null, 1, {
         date: input.date,
+        ...(this.localAccountManagement ? { reference: input.reference || null } : {}),
         memo: input.memo.trim(),
         lines: entry,
       })
@@ -883,15 +903,34 @@ export class PostgresCompanyLedgerService {
     if (!plainObject(input) || !parseVersion(input.expectedVersion) || typeof input.memo !== 'string') {
       throw new CompanyLedgerServiceError('INVALID', 'Invalid journal draft update.')
     }
+    if ((input.date !== undefined || input.expectedPeriodVersion !== undefined || input.reference !== undefined) && !this.localAccountManagement) {
+      throw new CompanyLedgerServiceError('INVALID', 'Journal date and reference editing is available only locally.')
+    }
+    if ((input.date !== undefined && (!isValidIsoDate(input.date) || !parseVersion(input.expectedPeriodVersion)))
+      || (input.date === undefined && input.expectedPeriodVersion !== undefined)
+      || (input.reference !== undefined && input.reference !== null
+        && (typeof input.reference !== 'string' || !validJournalReference(input.reference)))) {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid journal date, period version, or reference.')
+    }
     const now = this.now().toISOString()
     return this.transaction(async (client) => {
       const identity = await this.authorize(client, actor, companyId, true)
       const current = await this.loadDraft(client, identity, companyId, entryId, true)
       if (current.status !== 'draft') throw new CompanyLedgerServiceError('CONFLICT', 'Only a draft journal can be edited.')
       if (current.version !== input.expectedVersion) throw new CompanyLedgerServiceError('CONFLICT', 'Journal changed; reload and retry.')
+      const date = input.date ?? current.date
+      const originalPeriod = await this.loadPeriod(client, identity, companyId, current.periodKey, true)
+      const targetPeriod = date.slice(0, 7) === current.periodKey
+        ? originalPeriod : await this.loadPeriod(client, identity, companyId, date.slice(0, 7), true)
+      if (!originalPeriod || originalPeriod.status !== 'open' || !targetPeriod || targetPeriod.status !== 'open'
+        || (input.date !== undefined && targetPeriod.version !== input.expectedPeriodVersion)
+        || date < targetPeriod.startDate || date > targetPeriod.endDate) {
+        throw new CompanyLedgerServiceError('CONFLICT', 'The accounting period is missing, closed, or has changed.')
+      }
+      const reference = input.reference === undefined ? current.reference ?? null : input.reference || null
       const validation = await this.validateDraft(client, identity, companyId, {
         id: entryId,
-        date: current.date,
+        date,
         memo: input.memo,
         lines: input.lines,
         createdAt: current.createdAt,
@@ -901,9 +940,10 @@ export class PostgresCompanyLedgerService {
 
       const updated = await client.query(
         `UPDATE company_journal_entries
-         SET memo = $4, updated_by = $5, version = version + 1
+         SET memo = $4, updated_by = $5, version = version + 1${this.localAccountManagement ? ', entry_date = $7, period_key = $8, reference = $9' : ''}
          WHERE firm_id = $1 AND company_id = $2 AND id = $3 AND version = $6 AND status = 'draft'`,
-        [identity.firmId, companyId, entryId, input.memo.trim(), identity.userId, input.expectedVersion],
+        [identity.firmId, companyId, entryId, input.memo.trim(), identity.userId, input.expectedVersion,
+          ...(this.localAccountManagement ? [date, date.slice(0, 7), reference] : [])],
       )
       if (!updated.rowCount) throw new CompanyLedgerServiceError('CONFLICT', 'Journal changed; reload and retry.')
       await client.query(
@@ -912,8 +952,8 @@ export class PostgresCompanyLedgerService {
       )
       const lines = await this.replaceLines(client, identity, companyId, entryId, input.lines)
       await this.audit(client, identity, companyId, 'journal-entry', entryId, 'journal.update', current.version, current.version + 1, {
-        previous: { memo: current.memo, lines: current.lines },
-        current: { memo: input.memo.trim(), lines },
+        previous: { date: current.date, reference: current.reference ?? null, memo: current.memo, lines: current.lines },
+        current: { date, reference, memo: input.memo.trim(), lines },
       })
       return this.loadDraft(client, identity, companyId, entryId)
     })
@@ -988,7 +1028,7 @@ export class PostgresCompanyLedgerService {
   async readJournalHistory(
     actor: CompanyLedgerActor,
     companyId: string,
-    options: { limit?: number; before?: JournalHistoryCursor } = {},
+    options: { limit?: number; before?: JournalHistoryCursor; search?: string } = {},
   ): Promise<{ entries: CompanyJournalEntry[]; nextCursor: JournalHistoryCursor | null }> {
     assertUuid(companyId, 'company ID')
     if (!plainObject(options)) throw new CompanyLedgerServiceError('INVALID', 'Invalid journal history options.')
@@ -1003,17 +1043,21 @@ export class PostgresCompanyLedgerService {
       || !uuid.test(options.before.id))) {
       throw new CompanyLedgerServiceError('INVALID', 'Invalid journal history cursor.')
     }
+    if (options.search !== undefined && (typeof options.search !== 'string' || options.search.length > 200 || options.search.includes('\0'))) {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid journal history search.')
+    }
     return this.transaction(async (client) => {
       const identity = await this.authorize(client, actor, companyId, false)
       const cursor = options.before
       const result = await client.query<JournalRow>(
-        `SELECT id, period_key, entry_date, memo, status, version, created_at, updated_at
+        `SELECT id, period_key, entry_date, memo, status, version, created_at, updated_at${this.localAccountManagement ? ', reference' : ''}
          FROM company_journal_entries
          WHERE firm_id = $1 AND company_id = $2 AND status IN ('draft','posted')
            AND ($3::date IS NULL OR (entry_date, id) < ($3::date, $4::uuid))
+           AND ($6::text = '' OR strpos(lower(memo), lower($6)) > 0 OR strpos(entry_date::text, $6) > 0${this.localAccountManagement ? " OR strpos(lower(coalesce(reference, '')), lower($6)) > 0" : ''})
          ORDER BY entry_date DESC, id DESC
          LIMIT $5`,
-        [identity.firmId, companyId, cursor?.date ?? null, cursor?.id ?? null, limit + 1],
+        [identity.firmId, companyId, cursor?.date ?? null, cursor?.id ?? null, limit + 1, options.search?.trim() ?? ''],
       )
       const hasMore = result.rows.length > limit
       const rows = result.rows.slice(0, limit)
@@ -1051,12 +1095,20 @@ export class PostgresCompanyLedgerService {
         actor_id: string
         action: string
         memo: string | null
+        date: string | null
+        previous_date: string | null
+        reference: string | null
+        previous_reference: string | null
         reason: string | null
         previous_version: number | null
         resulting_version: number
         created_at: Date
       }>(
         `SELECT id, record_id, actor_id, action, COALESCE(details->>'memo', details #>> '{current,memo}') AS memo,
+                COALESCE(details->>'date', details #>> '{current,date}') AS date,
+                details #>> '{previous,date}' AS previous_date,
+                COALESCE(details->>'reference', details #>> '{current,reference}') AS reference,
+                details #>> '{previous,reference}' AS previous_reference,
                 details->>'reason' AS reason, previous_version, resulting_version, created_at
          FROM company_ledger_audit
          WHERE firm_id = $1 AND company_id = $2 AND record_type = 'journal-entry'
@@ -1069,6 +1121,10 @@ export class PostgresCompanyLedgerService {
         actorId: row.actor_id,
         action: row.action,
         memo: row.memo,
+        date: row.date,
+        previousDate: row.previous_date,
+        reference: row.reference,
+        previousReference: row.previous_reference,
         reason: row.reason,
         previousVersion: row.previous_version,
         resultingVersion: row.resulting_version,

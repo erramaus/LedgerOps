@@ -34,6 +34,7 @@ test('test API mode sends session CSRF and reloads a saved draft', async ({ page
   await page.goto(`./e2e/fixtures/accountingWorkspace.html?mode=api&company=${companyId}`)
   await page.getByRole('tab', { name: 'Journal Drafts' }).click()
   await page.getByRole('button', { name: 'New journal draft' }).click()
+  await page.getByLabel('Date', { exact: true }).fill('2025-01-15')
   await page.getByLabel('Description', { exact: true }).fill('Persisted test draft')
   const first = page.getByRole('group', { name: 'Line 1' })
   const second = page.getByRole('group', { name: 'Line 2' })
@@ -60,6 +61,40 @@ test('test API mode rejects development bypass sessions', async ({ page }) => {
   await page.goto('./e2e/fixtures/accountingWorkspace.html?mode=api&company=c0ffee00-0000-4000-8000-000000000002')
   await expect(page.getByRole('alert')).toContainText('real authenticated session')
   expect(ledgerRequests).toBe(0)
+})
+
+test('searches and paginates history through the test API', async ({ page }) => {
+  const firmId = 'c0ffee00-0000-4000-8000-000000000001'
+  const companyId = 'c0ffee00-0000-4000-8000-000000000002'
+  const firstId = 'c0ffee00-0000-4000-8000-000000000003'
+  const secondId = 'c0ffee00-0000-4000-8000-000000000004'
+  const entry = (id: string, memo: string) => ({
+    firmId, companyId, id, periodKey: '2025-01', date: '2025-01-15', memo, status: 'draft', version: 1, lines: [],
+    createdAt: '2025-01-01T00:00:00.000Z', updatedAt: '2025-01-01T00:00:00.000Z',
+  })
+  const historyRequests: string[] = []
+  await page.route('**/api/auth/session', (route) => route.fulfill({ json: {
+    configured: true, authenticated: true, user: { sub: 'fictional-owner', email: 'fictional@example.invalid' }, csrfToken: 'fictional-token',
+  } }))
+  await page.route('**/api/ledger/**', (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/accounts')) return route.fulfill({ json: { accounts: [] } })
+    if (url.pathname.endsWith('/periods')) return route.fulfill({ json: { periods: [] } })
+    historyRequests.push(url.search)
+    if (!url.searchParams.has('search')) return route.fulfill({ json: { history: { entries: [], nextCursor: null } } })
+    const second = url.searchParams.has('beforeId')
+    return route.fulfill({ json: { history: {
+      entries: [second ? entry(secondId, 'Travel older') : entry(firstId, 'Travel newer')],
+      nextCursor: second ? null : { date: '2025-01-15', id: firstId },
+    } } })
+  })
+  await page.goto(`./e2e/fixtures/accountingWorkspace.html?mode=api&company=${companyId}`)
+  await page.getByRole('tab', { name: 'Journal History' }).click()
+  await page.getByLabel('Search journal history').fill('travel')
+  await expect(page.getByText('Travel newer')).toBeVisible()
+  await page.getByRole('button', { name: 'Load more entries' }).click()
+  await expect(page.getByText('Travel older')).toBeVisible()
+  expect(historyRequests.filter((query) => new URLSearchParams(query).get('search') === 'travel')).toHaveLength(2)
 })
 
 test('fixture switches providers without using demo company identifiers for the API', async ({ page }) => {

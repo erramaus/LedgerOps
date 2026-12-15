@@ -17,8 +17,8 @@ import {
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS'])
 const bodyKeys = {
-  create: ['date', 'memo', 'expectedPeriodVersion', 'lines'],
-  edit: ['expectedVersion', 'memo', 'lines'],
+  create: ['date', 'memo', 'expectedPeriodVersion', 'lines', 'reference'],
+  edit: ['expectedVersion', 'memo', 'lines', 'date', 'expectedPeriodVersion', 'reference'],
   delete: ['expectedVersion', 'reason'],
 } as const
 
@@ -34,6 +34,8 @@ const object = (value: unknown): value is Record<string, unknown> =>
 
 const exactKeys = (value: Record<string, unknown>, keys: readonly string[]) =>
   Object.keys(value).length === keys.length && Object.keys(value).every((key) => keys.includes(key))
+const allowedKeys = (value: Record<string, unknown>, keys: readonly string[]) =>
+  Object.keys(value).every((key) => keys.includes(key))
 
 const validVersion = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value < 2147483647
@@ -240,9 +242,10 @@ export function createCompanyLedgerApiRouter(
     const id = companyId(request, response)
     if (!id) return
     const body = request.body
-    if (!object(body) || !exactKeys(body, bodyKeys.create)
+    if (!object(body) || !allowedKeys(body, bodyKeys.create)
       || typeof body.date !== 'string' || !isValidIsoDate(body.date)
       || typeof body.memo !== 'string' || body.memo.trim().length === 0 || body.memo.length > 2000
+      || (body.reference !== undefined && body.reference !== null && typeof body.reference !== 'string')
       || !validVersion(body.expectedPeriodVersion) || !validLines(body.lines)) {
       return response.status(400).json({ error: 'Invalid journal draft.' })
     }
@@ -251,6 +254,7 @@ export function createCompanyLedgerApiRouter(
       memo: body.memo,
       expectedPeriodVersion: body.expectedPeriodVersion,
       lines: body.lines,
+      ...(body.reference !== undefined ? { reference: body.reference } : {}),
     }
     response.status(201).json({ entry: await service.createJournalDraft(actor, id, input) })
   }))
@@ -260,9 +264,12 @@ export function createCompanyLedgerApiRouter(
     const journalId = entryId(request, response)
     if (!id || !journalId) return
     const body = request.body
-    if (!object(body) || !exactKeys(body, bodyKeys.edit)
+    if (!object(body) || !allowedKeys(body, bodyKeys.edit)
       || !validVersion(body.expectedVersion)
       || typeof body.memo !== 'string' || body.memo.trim().length === 0 || body.memo.length > 2000
+      || (body.date !== undefined && (typeof body.date !== 'string' || !isValidIsoDate(body.date) || !validVersion(body.expectedPeriodVersion)))
+      || (body.date === undefined && body.expectedPeriodVersion !== undefined)
+      || (body.reference !== undefined && body.reference !== null && typeof body.reference !== 'string')
       || !validLines(body.lines)) {
       return response.status(400).json({ error: 'Invalid journal draft update.' })
     }
@@ -270,6 +277,8 @@ export function createCompanyLedgerApiRouter(
       expectedVersion: body.expectedVersion,
       memo: body.memo,
       lines: body.lines,
+      ...(typeof body.date === 'string' && validVersion(body.expectedPeriodVersion) ? { date: body.date, expectedPeriodVersion: body.expectedPeriodVersion } : {}),
+      ...(body.reference !== undefined ? { reference: body.reference } : {}),
     }
     response.json({ entry: await service.editJournalDraft(actor, id, journalId, input) })
   }))
@@ -300,7 +309,7 @@ export function createCompanyLedgerApiRouter(
     const id = companyId(request, response)
     if (!id) return
     const query = request.query
-    const allowed = ['limit', 'beforeDate', 'beforeId']
+    const allowed = ['limit', 'beforeDate', 'beforeId', 'search']
     if (Object.keys(query).some((key) => !allowed.includes(key))) {
       return response.status(400).json({ error: 'Invalid journal history query.' })
     }
@@ -321,7 +330,11 @@ export function createCompanyLedgerApiRouter(
       }
       before = { date: beforeDate, id: beforeId }
     }
-    response.json({ history: await service.readJournalHistory(actor, id, { limit, before }) })
+    const search = query.search
+    if (search !== undefined && (typeof search !== 'string' || search.length > 200 || search.includes('\0'))) {
+      return response.status(400).json({ error: 'Invalid journal history search.' })
+    }
+    response.json({ history: await service.readJournalHistory(actor, id, { limit, before, search }) })
   }))
 
   router.get('/:companyId/journal-audit', endpoint(async (request, response, actor) => {

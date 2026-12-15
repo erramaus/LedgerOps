@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { companyLedgerDatabaseUrl } from './companyLedgerDatabase.js'
 
@@ -18,6 +20,16 @@ describe('company ledger database configuration', () => {
     ]) {
       expect(() => companyLedgerDatabaseUrl({ LEDGEROPS_LEDGER_DATABASE_URL: value }))
         .toThrow('LEDGEROPS_LEDGER_DATABASE_URL')
+    }
+  })
+
+  it('excludes local accounting entry points and migrations from the server build', () => {
+    const files = execFileSync(process.execPath, [
+      resolve('node_modules/typescript/bin/tsc'), '--project', 'tsconfig.server.json', '--listFilesOnly',
+    ], { encoding: 'utf8' }).replaceAll('\\', '/').split(/\r?\n/)
+    expect(files.some((file) => file.endsWith('server/index.ts'))).toBe(true)
+    for (const name of ['localAccountingServer', 'localAccountingMigration', 'localJournalMigration']) {
+      expect(files.some((file) => file.endsWith(`server/${name}.ts`))).toBe(false)
     }
   })
 })

@@ -12,5 +12,11 @@
     "types": ["node"]
   },
   "include": ["server/**/*.ts", "shared/**/*.ts"],
-  "exclude": ["server/**/*.test.ts", "shared/**/*.test.ts"]
+  "exclude": [
+    "server/**/*.test.ts",
+    "shared/**/*.test.ts",
+    "server/localAccountingServer.ts",
+    "server/localAccountingMigration.ts",
+    "server/localJournalMigration.ts"
+  ]
 }

@@ -1,11 +1,20 @@
+import { MAX_COMPANY_JOURNAL_TOTAL_CENTS } from '../../shared/companyLedger'
+
 export type JournalLineText = { accountId: string; debit: string; credit: string; memo?: string }
 
-/** Whole cents from typed text. Empty is 0; anything that is not a non-negative amount with at most two decimals is NaN. */
+export function defaultJournalDate(periods: readonly { startDate: string; endDate: string; status: string }[], today = new Date()): string {
+  const date = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+  return periods.some((period) => period.status === 'open' && period.startDate <= date && date <= period.endDate) ? date : ''
+}
+
+/** Whole cents from typed text. Empty is 0; invalid or out-of-range amounts are NaN. */
 export function parseAmountCents(value: string): number {
   const trimmed = value.trim()
   if (!trimmed) return 0
   if (!/^\d+(\.\d{0,2})?$/.test(trimmed)) return Number.NaN
-  return Math.round(Number(trimmed) * 100)
+  const [whole, fraction = ''] = trimmed.split('.')
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'))
+  return Number.isSafeInteger(cents) && cents <= MAX_COMPANY_JOURNAL_TOTAL_CENTS ? cents : Number.NaN
 }
 
 export type JournalReadinessState = 'empty' | 'invalid' | 'unbalanced' | 'balanced'
@@ -30,7 +39,7 @@ export function journalReadiness(lines: JournalLineText[]): JournalReadiness {
     const debit = parseAmountCents(line.debit)
     const credit = parseAmountCents(line.credit)
     if (Number.isNaN(debit) || Number.isNaN(credit)) {
-      reasons.push(`${label}: enter amounts as positive dollars and cents.`)
+      reasons.push(`${label}: enter non-negative dollars and cents up to $1 billion, with at most two decimal places.`)
       return
     }
     debitCents += debit
@@ -44,7 +53,11 @@ export function journalReadiness(lines: JournalLineText[]): JournalReadiness {
   if (!touched) return { debitCents, creditCents, differenceCents, state: 'empty', ready: false, reasons: ['Nothing has been entered yet.'] }
   if (debitCents !== creditCents) reasons.push('Total debits must equal total credits.')
   else if (debitCents === 0) reasons.push('Total debits and credits must be above zero.')
+  if (!Number.isSafeInteger(debitCents) || !Number.isSafeInteger(creditCents)
+    || debitCents > MAX_COMPANY_JOURNAL_TOTAL_CENTS || creditCents > MAX_COMPANY_JOURNAL_TOTAL_CENTS) {
+    reasons.push('Journal totals exceed the $1 billion limit.')
+  }
   const hasLineProblem = reasons.some((reason) => reason.startsWith('Line ') || reason.startsWith('Add at least'))
-  const state: JournalReadinessState = hasLineProblem ? 'invalid' : debitCents !== creditCents ? 'unbalanced' : debitCents === 0 ? 'invalid' : 'balanced'
+  const state: JournalReadinessState = hasLineProblem || reasons.includes('Journal totals exceed the $1 billion limit.') ? 'invalid' : debitCents !== creditCents ? 'unbalanced' : debitCents === 0 ? 'invalid' : 'balanced'
   return { debitCents, creditCents, differenceCents, state, ready: reasons.length === 0, reasons }
 }

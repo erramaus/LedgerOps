@@ -21,6 +21,25 @@ This development-only workspace has two separate sources:
   Owners and bookkeepers with an active company grant can make changes;
   client viewers can only read. Preview changes are temporary.
 
+  Under **Journal Drafts**, enter a date and description, choose an active
+  account for each line, and add or remove lines as needed. Debits, credits
+  and their difference are calculated in whole cents; drafts must balance and
+  use an open period. Today's date is prefilled only when its period is open;
+  otherwise choose a date explicitly. Draft dates may be changed only while
+  both the original and destination periods are open; period and draft versions
+  are checked on save. Optional references are entered manually (for example
+  `JE-0001`), with at most 50 ASCII letters, numbers, periods, underscores,
+  slashes or hyphens, beginning with a letter or number. References are
+  case-insensitively unique per company and remain reserved for their original
+  journal after changes or soft deletion. Optional line descriptions are saved.
+  Drafts can be edited, validated, or soft-deleted
+  with a reason; none of these actions posts a journal.
+
+  **Journal History** searches references, journal descriptions and ISO dates across
+  database pages. Its audit search filters only the latest 100 journal audit
+  events, including deletions; older audit events remain stored but are not
+  displayed there.
+
 ## Start the connected development environment
 
 Requirements: Windows, Node.js and installed project dependencies, Docker
@@ -58,8 +77,12 @@ descriptions, protected seed-account markers and duplicate-name enforcement.
 It is not registered in the normal production migration list. An existing
 workspace with duplicate account names cannot be upgraded until those
 duplicates are resolved; the migration rolls back rather than altering the
-records. The local workspace then has migration version 13, so use this
-launcher rather than the standard migration CLI against that database.
+records. A separate local-only version 14 adds journal references and safe
+draft date changes; existing entries remain intact. Neither local migration
+is in the production registry. Use this launcher rather than the standard
+migration CLI against the workspace database. If the normal migration
+registry later reaches version 13, reconcile the local version sequence
+before upgrading; the migration runner rejects conflicts rather than guessing.
 The local runtime role receives account-insert permission; the normal runtime
 role check still rejects that permission outside local account management.
 
@@ -71,6 +94,9 @@ accounts. Protect your Windows profile and do not paste secret values into
 logs. Keycloak, PostgreSQL, Vite and the isolated API bind to loopback only.
 The development server rejects missing real sessions and does not permit the
 demo auth bypass. The normal production server never mounts its ledger routes.
+The server build excludes the local server and local migrations. TypeScript
+does not clean old output, so previously built local modules can remain in an
+existing `dist-server` directory; production builds should use a clean checkout.
 
 Use Ctrl+C to stop the two application processes. The named PostgreSQL and
 Keycloak containers remain available for the next start. Stopping either

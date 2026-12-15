@@ -182,6 +182,31 @@ describe('isolated company ledger API', () => {
     expect(service.readJournalHistory).toHaveBeenCalledOnce()
   })
 
+  it('validates and forwards journal history search and pagination', async () => {
+    const agent = request.agent(createTestApp())
+    await agent.get('/test-login').expect(204)
+    await agent.get(`/api/ledger/${companyId}/journal-history`).query({ search: 'Travel %', limit: '1', beforeDate: '2025-01-15', beforeId: entryId }).expect(200)
+    expect(service.readJournalHistory).toHaveBeenCalledWith(expect.anything(), companyId, {
+      limit: 1, before: { date: '2025-01-15', id: entryId }, search: 'Travel %',
+    })
+
+    await agent.get(`/api/ledger/${companyId}/journal-history`).query({ search: 'x'.repeat(201) }).expect(400)
+    await agent.get(`/api/ledger/${companyId}/journal-history`).query({ search: 'a\0b' }).expect(400)
+    await agent.get(`/api/ledger/${companyId}/journal-history?search=a&search=b`).expect(400)
+    expect(service.readJournalHistory).toHaveBeenCalledOnce()
+  })
+
+  it('requires CSRF and a destination period version for journal date edits', async () => {
+    const agent = request.agent(createTestApp(true))
+    await agent.get('/test-login').expect(204)
+    const update = { expectedVersion: 1, date: '2025-02-01', expectedPeriodVersion: 1, reference: 'JE-0001', memo: 'Fictional edit', lines: validDraft.lines }
+    await agent.patch(`/api/ledger/${companyId}/journal-drafts/${entryId}`).send(update).expect(403)
+    await agent.patch(`/api/ledger/${companyId}/journal-drafts/${entryId}`).set('X-CSRF-Token', csrfToken).send({ ...update, expectedPeriodVersion: undefined }).expect(400)
+    await agent.patch(`/api/ledger/${companyId}/journal-drafts/${entryId}`).set('X-CSRF-Token', csrfToken).send({ ...update, date: '2025-02-30' }).expect(400)
+    await agent.patch(`/api/ledger/${companyId}/journal-drafts/${entryId}`).set('X-CSRF-Token', csrfToken).send(update).expect(200)
+    expect(service.editJournalDraft).toHaveBeenCalledWith(expect.anything(), companyId, entryId, update)
+  })
+
   it('maps known service authorization errors and hides unexpected failures', async () => {
     const agent = request.agent(createTestApp())
     await agent.get('/test-login').expect(204)

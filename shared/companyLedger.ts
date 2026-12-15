@@ -42,6 +42,7 @@ export type CompanyJournalEntry = CompanyLedgerScope & {
   id: string
   periodKey: string
   date: string
+  reference?: string | null
   memo: string
   status: 'draft' | 'posted'
   version: number
@@ -85,6 +86,7 @@ export type CompanyJournalDraftResult =
 const stableId = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,299}$/
 const accountClasses: AccountClass[] = ['asset', 'liability', 'equity', 'income', 'cogs', 'expense', 'other_income', 'other_expense']
 export const MAX_COMPANY_JOURNAL_TOTAL_CENTS = 100_000_000_000
+export const validJournalReference = (value: string) => value === '' || /^[A-Za-z0-9][A-Za-z0-9._/-]{0,49}$/.test(value)
 const isoTimestamp = (value: string) => {
   const parsed = new Date(value)
   return Number.isFinite(parsed.getTime()) && parsed.toISOString() === value

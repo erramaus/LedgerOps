@@ -5,6 +5,7 @@ import path from 'node:path'
 import pg from 'pg'
 import { migrations, runMigrations } from '../server/migrations.js'
 import { localAccountingMigration } from '../server/localAccountingMigration.js'
+import { localJournalMigration } from '../server/localJournalMigration.js'
 import { COMPANY_LEDGER_CONTEXT_SETTING, createCompanyLedgerContextToken } from '../server/companyLedgerContext.js'
 
 type Settings = {
@@ -97,7 +98,7 @@ async function provisionDatabase(value: Settings) {
     if (check.rows[0]?.db !== 'ledgerops_workspace_dev' || check.rows[0].major !== 18) throw new LocalSetupError('Unexpected PostgreSQL workspace target.')
     phase = 'database migrations'
     try {
-      await runMigrations(admin, [...migrations, localAccountingMigration])
+      await runMigrations(admin, [...migrations, localAccountingMigration, localJournalMigration])
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === '23505'
         && 'constraint' in error && error.constraint === 'company_ledger_accounts_local_name') {

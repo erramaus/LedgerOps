@@ -21,6 +21,7 @@ const period = (value: unknown, companyId: string): value is WorkspacePeriod => 
   && ['open', 'closed', 'locked'].includes(String(value.status)) && version(value.version)
 const entry = (value: unknown, companyId: string): value is CompanyJournalEntry => object(value) && scope(value, companyId)
   && string(value.id) && uuid.test(value.id) && string(value.periodKey) && string(value.date) && string(value.memo)
+  && (value.reference === undefined || value.reference === null || string(value.reference))
   && ['draft', 'posted'].includes(String(value.status)) && version(value.version) && string(value.createdAt) && string(value.updatedAt)
   && Array.isArray(value.lines) && value.lines.every((line: unknown) => object(line) && scope(line, companyId) && line.entryId === value.id
     && string(line.id) && uuid.test(line.id) && string(line.accountId) && uuid.test(line.accountId) && string(line.memo)
@@ -55,9 +56,10 @@ export function createAccountingWorkspaceApiProvider(): AccountingWorkspaceProvi
     return body
   }
   const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-  async function history(companyId: string, before?: HistoryCursor): Promise<HistoryPage> {
+  async function history(companyId: string, before?: HistoryCursor, search?: string): Promise<HistoryPage> {
     const query = new URLSearchParams({ limit: '50' })
     if (before) { query.set('beforeDate', before.date); query.set('beforeId', before.id) }
+    if (search?.trim()) query.set('search', search.trim())
     const result = await request(`${path(companyId)}/journal-history?${query}`)
     if (!object(result) || !object(result.history) || !Array.isArray(result.history.entries)
       || !result.history.entries.every((item: unknown) => entry(item, companyId))
@@ -105,6 +107,10 @@ export function createAccountingWorkspaceApiProvider(): AccountingWorkspaceProvi
         object(item) && string(item.id) && uuid.test(item.id) && string(item.recordId) && uuid.test(item.recordId)
         && string(item.actorId) && uuid.test(item.actorId) && string(item.action)
         && (item.memo === null || string(item.memo)) && (item.reason === null || string(item.reason))
+        && (item.date === undefined || item.date === null || string(item.date))
+        && (item.previousDate === undefined || item.previousDate === null || string(item.previousDate))
+        && (item.reference === undefined || item.reference === null || string(item.reference))
+        && (item.previousReference === undefined || item.previousReference === null || string(item.previousReference))
         && (item.previousVersion === null || version(item.previousVersion))
         && version(item.resultingVersion) && string(item.createdAt))) throw malformed()
       return result.events

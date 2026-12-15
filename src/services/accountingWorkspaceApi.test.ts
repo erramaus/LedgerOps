@@ -26,7 +26,9 @@ describe('accounting workspace API adapter', () => {
     const api = createAccountingWorkspaceApiProvider()
     const data = await api.load(company)
     expect(data.accounts).toEqual([account])
-    expect((await api.history(company, data.nextCursor!)).nextCursor).toBeNull()
+    expect((await api.history(company, data.nextCursor!, ' travel & supplies ')).nextCursor).toBeNull()
+    const historyUrl = fetch.mock.calls.find(([url]) => url.includes('beforeDate'))?.[0]
+    expect(historyUrl && new URL(historyUrl, 'http://localhost').searchParams.get('search')).toBe('travel & supplies')
     expect(await api.validate(company, id)).toEqual({ valid: true, version: 1 })
     await api.create(company, { date: entry.date, memo: 'Test', expectedPeriodVersion: 1, lines: [] })
     await api.edit(company, id, { expectedVersion: 1, memo: 'Test', lines: [] })

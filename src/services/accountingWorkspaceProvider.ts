@@ -1,13 +1,13 @@
-import { validateCompanyJournalDraft, type CompanyAccountingPeriod, type CompanyJournalEntry, type CompanyJournalLine, type CompanyLedgerAccount } from '../../shared/companyLedger'
+import { validJournalReference, validateCompanyJournalDraft, type CompanyAccountingPeriod, type CompanyJournalEntry, type CompanyJournalLine, type CompanyLedgerAccount } from '../../shared/companyLedger'
 import { validateAccountInput, type AccountInput } from '../../shared/companyAccounts'
 
 export type DraftLine = { accountId: string; debitCents: number; creditCents: number; memo?: string }
-export type CreateDraft = { date: string; memo: string; expectedPeriodVersion: number; lines: DraftLine[] }
-export type EditDraft = { expectedVersion: number; memo: string; lines: DraftLine[] }
+export type CreateDraft = { date: string; reference?: string | null; memo: string; expectedPeriodVersion: number; lines: DraftLine[] }
+export type EditDraft = { expectedVersion: number; date?: string; expectedPeriodVersion?: number; reference?: string | null; memo: string; lines: DraftLine[] }
 export type WorkspacePeriod = CompanyAccountingPeriod & { startDate: string; endDate: string }
 export type HistoryCursor = { date: string; id: string }
 export type HistoryPage = { entries: CompanyJournalEntry[]; nextCursor: HistoryCursor | null }
-export type JournalAuditEvent = { id: string; recordId: string; actorId: string; action: string; memo: string | null; reason: string | null; previousVersion: number | null; resultingVersion: number; createdAt: string }
+export type JournalAuditEvent = { id: string; recordId: string; actorId: string; action: string; memo: string | null; reason: string | null; previousDate?: string | null; date?: string | null; previousReference?: string | null; reference?: string | null; previousVersion: number | null; resultingVersion: number; createdAt: string }
 export type AccountAuditEvent = { id: string; recordId: string; actorId: string; action: string; previousVersion: number | null; resultingVersion: number; details: Record<string, unknown>; createdAt: string }
 export type WorkspaceData = { accounts: CompanyLedgerAccount[]; periods: WorkspacePeriod[]; entries: CompanyJournalEntry[]; nextCursor: HistoryCursor | null }
 export type WorkspaceErrorCode = 'UNAUTHORIZED' | 'INVALID' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFLICT' | 'UNAVAILABLE'
@@ -21,7 +21,7 @@ export interface AccountingWorkspaceProvider {
   edit(companyId: string, entryId: string, input: EditDraft): Promise<CompanyJournalEntry>
   remove(companyId: string, entryId: string, expectedVersion: number, reason: string): Promise<void>
   validate(companyId: string, entryId: string): Promise<{ valid: true; version: number }>
-  history(companyId: string, before?: HistoryCursor): Promise<HistoryPage>
+  history(companyId: string, before?: HistoryCursor, search?: string): Promise<HistoryPage>
   audit?(companyId: string): Promise<JournalAuditEvent[]>
   createAccount?(companyId: string, input: AccountInput): Promise<CompanyLedgerAccount>
   editAccount?(companyId: string, accountId: string, expectedVersion: number, input: AccountInput): Promise<CompanyLedgerAccount>
@@ -54,6 +54,7 @@ function createCompany(companyId: string): WorkspaceData {
 export function createFictionalWorkspaceProvider(): AccountingWorkspaceProvider {
   const companies = new Map<string, WorkspaceData>()
   const deleted = new Map<string, Array<{ entry: CompanyJournalEntry; reason: string }>>()
+  const references = new Map<string, Map<string, string>>()
   const accountEvents = new Map<string, AccountAuditEvent[]>()
   const dataFor = (id: string) => {
     if (!companyIds.includes(id)) throw new WorkspaceError('FORBIDDEN', 'This fictional company is not available.')
@@ -75,6 +76,20 @@ export function createFictionalWorkspaceProvider(): AccountingWorkspaceProvider 
       firmId, companyId: entry.companyId, accounts: data.accounts, periods: data.periods, entries: [], transactionReferences: [],
     })
     if (!result.ok) throw new WorkspaceError(result.code, result.message)
+  }
+  const checkReference = (companyId: string, value: string | null | undefined, id?: string) => {
+    if (value == null || value === '') return
+    if (!validJournalReference(value)) throw new WorkspaceError('INVALID', 'Invalid journal reference.')
+    const owner = references.get(companyId)?.get(value.toLowerCase())
+    if (owner && owner !== id) {
+      throw new WorkspaceError('CONFLICT', 'This journal reference is already used by this company.')
+    }
+  }
+  const reserveReference = (companyId: string, value: string | null | undefined, id: string) => {
+    if (!value) return
+    let reservations = references.get(companyId)
+    if (!reservations) { reservations = new Map(); references.set(companyId, reservations) }
+    reservations.set(value.toLowerCase(), id)
   }
   const linesFor = (companyId: string, entryId: string, lines: DraftLine[]): CompanyJournalLine[] =>
     lines.map((line) => ({ firmId, companyId, entryId, id: crypto.randomUUID(), accountId: line.accountId, debitCents: line.debitCents, creditCents: line.creditCents, memo: line.memo ?? '' }))
@@ -143,7 +158,11 @@ export function createFictionalWorkspaceProvider(): AccountingWorkspaceProvider 
       accountEvent(companyId, current, previous, 'account.archive')
       return clone(current)
     },
-    async history(companyId) { return { entries: clone(dataFor(companyId).entries), nextCursor: null } },
+    async history(companyId, _before, search = '') {
+      const term = search.trim().toLowerCase()
+      return { entries: clone(dataFor(companyId).entries.filter((entry) =>
+        entry.memo.toLowerCase().includes(term) || entry.date.includes(term) || entry.reference?.toLowerCase().includes(term))), nextCursor: null }
+    },
     async validate(companyId, entryId) {
       const data = dataFor(companyId)
       const entry = data.entries.find((item) => item.id === entryId)
@@ -153,20 +172,28 @@ export function createFictionalWorkspaceProvider(): AccountingWorkspaceProvider 
     },
     async create(companyId, input) {
       const data = dataFor(companyId)
+      checkReference(companyId, input.reference)
       const period = data.periods.find((item) => item.key === input.date.slice(0, 7))
       if (!period || period.version !== input.expectedPeriodVersion || period.status !== 'open') throw new WorkspaceError('CONFLICT', 'The accounting period is unavailable or changed.')
       const id = crypto.randomUUID()
       const now = new Date().toISOString()
-      const entry: CompanyJournalEntry = { firmId, companyId, id, date: input.date, periodKey: period.key, memo: input.memo, status: 'draft', version: 1, lines: linesFor(companyId, id, input.lines), createdAt: now, updatedAt: now }
+      const entry: CompanyJournalEntry = { firmId, companyId, id, date: input.date, periodKey: period.key, reference: input.reference || null, memo: input.memo, status: 'draft', version: 1, lines: linesFor(companyId, id, input.lines), createdAt: now, updatedAt: now }
       check(data, entry)
+      reserveReference(companyId, entry.reference, entry.id)
       data.entries.unshift(entry)
       return clone(entry)
     },
     async edit(companyId, entryId, input) {
       const data = dataFor(companyId)
       const entry = existing(data, entryId, input.expectedVersion)
-      const updated = { ...entry, memo: input.memo, lines: linesFor(companyId, entry.id, input.lines), version: entry.version + 1, updatedAt: new Date().toISOString() }
+      const date = input.date ?? entry.date
+      const period = data.periods.find((item) => item.key === date.slice(0, 7))
+      if (!period || period.status !== 'open' || (input.date !== undefined && period.version !== input.expectedPeriodVersion)) throw new WorkspaceError('CONFLICT', 'The accounting period is unavailable or changed.')
+      const reference = input.reference === undefined ? entry.reference : input.reference || null
+      checkReference(companyId, reference, entryId)
+      const updated = { ...entry, date, periodKey: period.key, reference, memo: input.memo, lines: linesFor(companyId, entry.id, input.lines), version: entry.version + 1, updatedAt: new Date().toISOString() }
       check(data, updated)
+      reserveReference(companyId, updated.reference, updated.id)
       data.entries[data.entries.indexOf(entry)] = updated
       return clone(updated)
     },
