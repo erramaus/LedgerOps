@@ -32,6 +32,7 @@ afterEach(async () => {
 })
 
 describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
+  // A readiness probe must not create even the migration ledger.
   it('keeps production readiness checks read-only when migration history is absent', async () => {
     const database = await openIsolatedDatabase()
     const pool = database.connect()
