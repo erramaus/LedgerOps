@@ -152,6 +152,7 @@ test('does not offer account changes against an outdated local server', async ({
 
 test('distinguishes an unavailable local server from denied company access and can retry', async ({ page }) => {
   await mockApp(page)
+  await page.route('**/api/local-ledger/clients', (route) => route.fulfill({ status: 404 }))
   let calls = 0
   await page.route('**/api/local-ledger/company', (route) => {
     calls++
@@ -164,6 +165,25 @@ test('distinguishes an unavailable local server from denied company access and c
   await expect(page.getByRole('alert')).toContainText('Restart the local launcher')
   await page.getByRole('button', { name: 'Try again' }).click()
   await expect(page.getByRole('alert')).toContainText('Access to the local company was denied')
+})
+
+test('opening a connected client selects connected books rather than fictional preview', async ({ page }) => {
+  await mockApp(page)
+  const client = {
+    id: 'a7b57d01-20ef-4e75-930a-6c389b6f3701',
+    firmId: 'a7b57d01-20ef-4e75-930a-6c389b6f3702',
+    name: 'Fictional connected client',
+    contactName: '', email: '', phone: '', businessType: '', notes: '',
+    accountingSoftware: 'none', archived: false, version: 1,
+  }
+  await page.route('**/api/local-ledger/clients', (route) =>
+    route.fulfill({ json: { accountType: 'bookkeeper', clients: [client] } }))
+  await page.route(`**/api/local-ledger/clients/${client.id}/initialize`, (route) =>
+    route.fulfill({ json: { booksReady: true } }))
+  await page.goto('./')
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Clients' }).click()
+  await page.getByRole('article').filter({ hasText: client.name }).getByRole('button', { name: 'Open Books' }).click()
+  await expect(page.getByLabel('Workspace data provider')).toHaveValue('connected')
 })
 
 test('preserves edits and offers reload on version conflict', async ({ page }) => {

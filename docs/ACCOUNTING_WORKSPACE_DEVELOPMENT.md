@@ -59,7 +59,9 @@ This development-only workspace has two separate sources:
 Requirements: Windows, Node.js and installed project dependencies, Docker
 Desktop with a **local** daemon, the `postgres:18` container
 `ledgerops-pg18-test` bound to `127.0.0.1:55432`, and the separate database
-`ledgerops_workspace_dev`. Ports 3001, 5173 and 18080 must be free. Do not set
+`ledgerops_workspace_dev` for Business mode. Bookkeeper mode creates the
+separate `ledgerops_bookkeeper_dev` database. Ports 3001 and 5173 must be free;
+the existing local Keycloak service uses port 18080. Do not set
 `DATABASE_URL` or production/deployment variables in the terminal. The
 Keycloak image `quay.io/keycloak/keycloak:26.3.5` must be available locally;
 if needed, pull it with `docker pull quay.io/keycloak/keycloak:26.3.5`.
@@ -70,13 +72,19 @@ From a PowerShell terminal at the repository root:
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\start-local-accounting.ps1
 ```
 
-Enter a password of at least 12 characters at the hidden prompt. The launcher
-sets that password for the fictional user `ledgerops.dev` each time it starts.
-Open <http://localhost:5173/LedgerOps/>, sign in with that username and the
-password just entered, choose **Accounting Workspace**, then select
+Choose Business or Bookkeeper when prompted, or pass `-Workspace Business`
+or `-Workspace Bookkeeper`. An initial password is requested only when
+creating a new local identity, not for an existing identity. The launcher
+never resets an existing Keycloak password. Open <http://localhost:5173/LedgerOps/>,
+sign in with the existing fictional user `ledgerops.dev` and password, choose **Accounting Workspace**, then select
 **Connected PostgreSQL**. The company is the provisioned fictional company,
 not the company selected in the Demo Data toolbar. To use the in-memory
 preview, select **Fictional Preview** and choose a demo company in the toolbar.
+
+Stop the running launcher before choosing another workspace. The Bookkeeper
+workspace uses separate settings, sessions and roles, and reuses the existing
+Keycloak identity without changing its credentials. See
+[Local client onboarding](./LOCAL_CLIENT_ONBOARDING.md) for client management.
 
 The launcher creates and verifies a dedicated restricted runtime role, applies
 the existing migrations, and provisions a fictional owner, company, accounts,
@@ -103,7 +111,8 @@ The local runtime role receives account-insert permission; the normal runtime
 role check still rejects that permission outside local account management.
 
 Local generated development credentials and the Keycloak realm import are
-stored outside Git under `%LOCALAPPDATA%\LedgerOps\accounting-dev`. The
+stored outside Git under `%LOCALAPPDATA%\LedgerOps\accounting-dev`. Bookkeeper
+settings are stored under `%LOCALAPPDATA%\LedgerOps\accounting-bookkeeper`. The
 Keycloak database is in the named Docker volume
 `ledgerops-local-keycloak-data`; do not share these files or use them for real
 accounts. Protect your Windows profile and do not paste secret values into

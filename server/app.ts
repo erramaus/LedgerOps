@@ -36,13 +36,14 @@ import { createClientRequestRouter } from './clientRequests.js'
 import { createFirmClientRequestRouter } from './firmClientRequests.js'
 import type { FirmClientRequestStore } from '../shared/firmClientRequests.js'
 import { createCompanyManagementRouter, type CompanyManagementStore } from './companyManagement.js'
+import { createLocalClientManagementRouter, type LocalClientManagementStore } from './localClientManagement.js'
 import { createDemoTransactionRegistryRouter } from './transactionRegistry.js'
 import type { QuickBooksReportKey } from './quickbooks.js'
 import { isValidIsoDate } from '../shared/period.js'
 import type { FirmStore } from './firmStore.js'
 import { resolveOwnerMembership } from './ownerMembership.js'
 import { createCompanyLedgerApiRouter, type CompanyLedgerApiService } from './companyLedgerApi.js'
-import { companyLedgerActorFromSession, CompanyLedgerServiceError } from './companyLedgerService.js'
+import { companyLedgerActorFromSession, CompanyLedgerServiceError, type PostgresCompanyLedgerService } from './companyLedgerService.js'
 
 const REPORT_KEYS: QuickBooksReportKey[] = ['profit-loss', 'balance-sheet', 'cash-flow', 'trial-balance', 'general-ledger', 'ar-aging', 'ap-aging']
 
@@ -79,6 +80,7 @@ export type AppDependencies = {
   firmClientRequestStore?: FirmClientRequestStore
   companyManagementStore?: CompanyManagementStore
   localLedger?: { service: CompanyLedgerApiService; companyId: string }
+  localClientManagement?: { store: LocalClientManagementStore; service: Pick<PostgresCompanyLedgerService, 'provisionPeriods'> }
   now?: () => number
 }
 
@@ -361,6 +363,23 @@ export function createApp(dependencies: AppDependencies) {
       }
     })
     app.use('/api/ledger', requireAuth, requireCsrf, createCompanyLedgerApiRouter(service, { appOrigin: config.appOrigin, localAccountManagement: true }))
+    if (dependencies.localClientManagement) {
+      app.use('/api/local-ledger/clients', requireAuth, requireCsrf, async (request, response, next) => {
+        try {
+          if (!await activeSessionOwner(request)) {
+            response.status(403).json({ error: 'Client management access was denied.' })
+            return
+          }
+          next()
+        } catch {
+          console.error('[local clients] owner verification failed; details suppressed.')
+          response.status(503).json({ error: 'Client management authorization is unavailable.' })
+        }
+      }, createLocalClientManagementRouter(
+        dependencies.localClientManagement.store,
+        dependencies.localClientManagement.service,
+      ))
+    }
   }
 
   const fail = (response: Response, error: unknown, fallback: string) =>

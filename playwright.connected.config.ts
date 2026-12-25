@@ -10,6 +10,7 @@ export default defineConfig({
   use: {
     baseURL: 'http://localhost:5173/LedgerOps/',
     channel: process.env.PW_CHANNEL || 'msedge',
+    headless: process.env.LEDGEROPS_CONNECTED_E2E_MANUAL_LOGIN !== 'true',
     trace: 'off',
     screenshot: 'off',
     video: 'off',

@@ -9,6 +9,8 @@ import { createPostgresSessionStore } from './sessionStore.js'
 import { PostgresCompanyLedgerService } from './companyLedgerService.js'
 import { assertCompanyLedgerRuntimeRole, companyLedgerDatabaseUrl } from './companyLedgerDatabase.js'
 import { COMPANY_LEDGER_CONTEXT_SETTING, companyLedgerContextSecret, createCompanyLedgerContextToken } from './companyLedgerContext.js'
+import { PostgresLocalClientManagementStore } from './localClientManagement.js'
+import { localWorkspace, matchesLocalWorkspaceUrl } from '../scripts/local-workspace-target.js'
 import * as quickbooks from './quickbooks.js'
 
 async function main() {
@@ -22,10 +24,8 @@ async function main() {
     throw new Error('Local accounting server requires its isolated localhost development configuration.')
   }
   const url = companyLedgerDatabaseUrl()
-  const parsed = new URL(url)
-  if (parsed.hostname !== '127.0.0.1' || parsed.port !== '55432'
-    || parsed.pathname !== '/ledgerops_workspace_dev' || parsed.search
-    || !/^ledgerops_workspace_[a-f0-9]{12}$/.test(decodeURIComponent(parsed.username))) {
+  const workspace = localWorkspace(env.LEDGEROPS_LOCAL_WORKSPACE)
+  if (!matchesLocalWorkspaceUrl(url, workspace, 'ledger')) {
     throw new Error('Local accounting server requires the restricted local workspace database role.')
   }
   const companyId = env.LEDGEROPS_LOCAL_COMPANY_ID
@@ -59,6 +59,15 @@ async function main() {
     await pool.end()
   }
   const service = new PostgresCompanyLedgerService(url, () => new Date(), secret, true)
+  let localClientManagement: PostgresLocalClientManagementStore | undefined
+  const managementUrl = env.LEDGEROPS_LOCAL_MANAGEMENT_DATABASE_URL
+  if (managementUrl) {
+    if (!matchesLocalWorkspaceUrl(managementUrl, workspace, 'management')) {
+      throw new Error('Local client management requires its restricted localhost database role.')
+    }
+    localClientManagement = new PostgresLocalClientManagementStore(managementUrl)
+    await localClientManagement.verifyRole()
+  }
   const app = express()
   app.use('/api/quickbooks', (_request, response) => response.status(404).json({ error: 'Unavailable in local accounting development.' }))
   app.use(createApp({
@@ -68,6 +77,7 @@ async function main() {
     sessionStore: createPostgresSessionStore(url, { precreated: true, redactErrors: true }),
     firmStore: new PostgresFirmStore(url),
     localLedger: { service, companyId },
+    ...(localClientManagement ? { localClientManagement: { store: localClientManagement, service } } : {}),
   }))
   app.listen(3001, '127.0.0.1', () => console.log('Local accounting API listening on 127.0.0.1:3001.'))
 }

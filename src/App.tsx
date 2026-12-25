@@ -137,6 +137,7 @@ import {
 import { ReconcileClientPicker, ReconcileWorkspace, type ReconAccount } from "./Reconciliation";
 import { AccountantTools } from "./AccountantTools";
 import { AccountingWorkspaceSelector } from "./AccountingWorkspaceSelector";
+import { LocalClientManagement } from "./LocalClientManagement";
 import { demoReconSources } from "./data/demoReconciliation";
 import { DEMO_RECONCILIATION_ACCOUNTS, demoEarlierRegister } from "../shared/demoBooks";
 import { ADDITIONAL_DEMO_CLIENT_IDS, getAdditionalDemoCompany } from "../shared/demoCompanyBooks";
@@ -283,6 +284,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const [view, setView] = useState<View>("Dashboard");
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
+  const [localConnectedCompany, setLocalConnectedCompany] = useState<{ id: string; name: string } | null>(null);
   const [companyOpen, setCompanyOpen] = useState(false);
   const [ownTransactions, setTransactions] =
     useState<Transaction[]>(demoTransactions);
@@ -1804,7 +1806,12 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
           />
         ) : view === "Accounting Workspace" && accountingWorkspaceEnabled ? (
           source !== "demo" ? <div className="data-state-message">The fictional accounting workspace is unavailable in QuickBooks Sandbox. Switch to Demo Data to choose a fictional company.</div>
-          : <AccountingWorkspaceSelector company={activeClient} devBypass={devBypass} />
+          : <AccountingWorkspaceSelector
+            company={activeClient}
+            connectedCompany={localConnectedCompany}
+            onConnectedCompanyChange={setLocalConnectedCompany}
+            devBypass={devBypass}
+          />
         ) : view === "Dashboard" ? (
           <Dashboard
             client={activeClient}
@@ -1851,6 +1858,11 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
             monthEndFor={clientMonthEnd}
             monthEndLive={(client) => queueRequestReady && ((selectedClient?.id === client.id && monthEndView.status === "ready" && Boolean(monthEndView.checklist)) || Boolean(otherClientMonthEnd[client.id]))}
             onOpen={openClient}
+            onOpenLocalClient={(client) => {
+              selectClient(null);
+              setLocalConnectedCompany(client);
+              setView("Accounting Workspace");
+            }}
             onOpenReconcile={(client) => { selectClient(client); setView("Reconcile"); }}
             onOpenCompany={openCompany}
           />
@@ -2370,6 +2382,7 @@ function Clients({
   monthEndFor,
   monthEndLive,
   onOpen,
+  onOpenLocalClient,
   onOpenReconcile,
   onOpenCompany,
 }: {
@@ -2385,6 +2398,7 @@ function Clients({
   /** True when the month-end figure was calculated for the selected period rather than being the stored summary. */
   monthEndLive: (client: Client) => boolean;
   onOpen: (client: Client) => void;
+  onOpenLocalClient: (client: { id: string; name: string }) => void;
   onOpenReconcile: (client: Client) => void;
   onOpenCompany: () => void;
 }) {
@@ -2398,13 +2412,8 @@ function Clients({
           <h2>Clients</h2>
           <p className="muted">Keep every company moving forward.</p>
         </div>
-        <div className="add-client">
-          <button className="primary-button" disabled aria-describedby="add-client-note">
-            Add client <span>+</span>
-          </button>
-          <small id="add-client-note" className="muted">Not available yet: adding clients has not been built.</small>
-        </div>
       </section>
+      {import.meta.env.DEV && <LocalClientManagement onOpen={onOpenLocalClient} />}
       <div className="client-card-grid">
         {source === "quickbooks" ? (
           <button className="full-client-card" onClick={onOpenCompany}>

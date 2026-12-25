@@ -4,10 +4,11 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 const enabled = process.env.LEDGEROPS_CONNECTED_E2E === 'true'
+const clientsEnabled = process.env.LEDGEROPS_CONNECTED_E2E_CLIENTS === 'true'
 const phase = process.env.LEDGEROPS_CONNECTED_E2E_PHASE
 const password = process.env.LEDGEROPS_LOCAL_USER_PASSWORD
 const markerFile = process.env.LEDGEROPS_CONNECTED_E2E_MARKER
-test.skip(!enabled, 'Requires the isolated local accounting environment.')
+const manualLogin = process.env.LEDGEROPS_CONNECTED_E2E_MANUAL_LOGIN === 'true'
 
 function configuration() {
   if (!enabled || process.env.CI || !process.env.LOCALAPPDATA || !password || !markerFile) {
@@ -18,9 +19,14 @@ function configuration() {
   }
 }
 
-async function login(page: Page, user: string, userPassword: string) {
+async function login(page: Page, user: string, userPassword?: string) {
   await page.goto('./')
   await page.getByRole('button', { name: /Sign in securely/ }).click()
+  if (manualLogin) {
+    await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeVisible({ timeout: 240_000 })
+    return
+  }
+  if (!userPassword) throw new Error('Local connected E2E credentials are not configured.')
   await page.locator('#username').fill(user)
   try { await page.locator('#password').fill(userPassword) }
   catch { throw new Error('Unable to enter the local development credential.') }
@@ -35,6 +41,7 @@ async function connected(page: Page) {
 }
 
 test('real OIDC and PostgreSQL draft lifecycle', async ({ page, request }) => {
+  test.skip(!enabled, 'Requires the isolated local accounting environment.')
   const config = configuration()
   const base = `http://localhost:5173/api/ledger/${config.companyId}`
   expect((await request.get(`${base}/accounts`)).status()).toBe(401)
@@ -154,6 +161,7 @@ test('real OIDC and PostgreSQL draft lifecycle', async ({ page, request }) => {
 })
 
 test('a different real OIDC user is denied', async ({ browser, request }) => {
+  test.skip(!enabled, 'Requires the isolated local accounting environment.')
   test.skip(phase !== 'before', 'The unauthorized-user check runs in the first phase.')
   const config = configuration()
   const id = randomUUID()
@@ -187,4 +195,72 @@ test('a different real OIDC user is denied', async ({ browser, request }) => {
     const removed = await request.delete(`http://localhost:18080/admin/realms/ledgerops-local/users/${createdId}`, { headers })
     if (removed.status() !== 204) throw new Error(`Unable to remove the fictional unauthorized test user (HTTP ${removed.status()}).`)
   }
+})
+
+test('local client onboarding keeps two fictional company books separate across refresh', async ({ page }) => {
+  test.skip(!enabled || !clientsEnabled, 'Requires a fresh local Bookkeeper workspace with local client management enabled.')
+  test.setTimeout(manualLogin ? 300_000 : 60_000)
+  const suffix = process.env.LEDGEROPS_CONNECTED_E2E_CLIENT_SUFFIX ?? randomUUID().slice(0, 8)
+  if (!/^[a-zA-Z0-9]{1,16}$/.test(suffix)) throw new Error('Invalid fictional client test suffix.')
+  const firstName = `Fictional Onboarding A ${suffix}`
+  const secondName = `Fictional Onboarding B ${suffix}`
+  const firstAccount = `Onboarding Account ${suffix}`
+
+  await login(page, 'ledgerops.dev', password)
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Clients' }).click()
+  await page.getByRole('button', { name: /Add Client/ }).click()
+  await page.getByLabel('Business name *').fill(firstName)
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByLabel('None', { exact: true }).check()
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Skip for now' }).click()
+  await page.getByRole('button', { name: 'Save Client & Open Books' }).click()
+
+  await page.getByLabel('Workspace data provider').selectOption('connected')
+  await expect(page.getByLabel('Connected client')).toBeVisible()
+  await page.getByLabel('Connected client').selectOption({ label: firstName })
+  await expect(page.getByText(`Company: ${firstName}`)).toBeVisible()
+  await page.getByRole('tab', { name: 'Accounts', exact: true }).click()
+  await page.getByRole('button', { name: 'New account' }).click()
+  await page.getByLabel('Account number').fill(`ONB${suffix}`)
+  await page.getByLabel('Account name').fill(firstAccount)
+  await page.getByLabel('Account description').fill('Fictional isolated onboarding test')
+  await page.locator('form').getByLabel('Account type').selectOption('expense')
+  await page.getByRole('button', { name: 'Save account' }).click()
+  await expect(page.getByRole('cell', { name: firstAccount, exact: true })).toBeVisible()
+
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Clients' }).click()
+  await page.getByLabel('Search clients').fill(firstName)
+  const firstClient = page.getByRole('article').filter({ hasText: firstName })
+  await expect(firstClient).toBeVisible()
+  await firstClient.getByRole('button', { name: 'Edit' }).click()
+  await page.getByLabel('Contact name').fill('Fictional Contact')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(firstClient).toContainText('Fictional Contact')
+  await page.getByLabel('Search clients').clear()
+  await page.getByRole('button', { name: /Add Client/ }).click()
+  await page.getByLabel('Business name *').fill(secondName)
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Skip for now' }).click()
+  await page.getByRole('button', { name: 'Save Client & Open Books' }).click()
+  await page.getByLabel('Workspace data provider').selectOption('connected')
+  await page.getByLabel('Connected client').selectOption({ label: secondName })
+  await expect(page.getByText(`Company: ${secondName}`)).toBeVisible()
+  await page.getByRole('tab', { name: 'Accounts', exact: true }).click()
+  await expect(page.getByRole('cell', { name: firstAccount, exact: true })).toHaveCount(0)
+
+  await page.reload()
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Accounting Workspace' }).click()
+  await page.getByLabel('Workspace data provider').selectOption('connected')
+  await page.getByLabel('Connected client').selectOption({ label: firstName })
+  await page.getByRole('tab', { name: 'Accounts', exact: true }).click()
+  await expect(page.getByRole('cell', { name: firstAccount, exact: true })).toBeVisible()
+
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Clients' }).click()
+  await page.getByLabel('Search clients').fill(secondName)
+  await page.getByRole('article').filter({ hasText: secondName }).getByRole('button', { name: 'Archive' }).click()
+  await page.getByRole('button', { name: 'Confirm archive' }).click()
+  await page.getByLabel('Show archived').check()
+  await expect(page.getByText('Archived', { exact: true })).toBeVisible()
 })

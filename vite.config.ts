@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { fileURLToPath } from 'node:url'
 
 // 'render' mode is served by Express at the site root; every other mode targets GitHub Pages.
 export default defineConfig(({ command, mode, isPreview }) => {
@@ -8,6 +9,14 @@ export default defineConfig(({ command, mode, isPreview }) => {
   return {
     base: mode === 'render' ? '/' : '/LedgerOps/',
     plugins: [react()],
+    resolve: {
+      ...(command === 'build' ? {
+        alias: [{
+          find: './LocalClientManagement',
+          replacement: fileURLToPath(new URL('./src/LocalClientManagement.disabled.tsx', import.meta.url)),
+        }],
+      } : {}),
+    },
     // Keep Render and E2E API calls same-origin regardless of any .env files.
     define: {
       ...(mode === 'render' || mode === 'e2e' ? { 'import.meta.env.VITE_API_BASE_URL': '""' } : {}),
