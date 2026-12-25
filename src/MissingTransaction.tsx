@@ -223,7 +223,7 @@ export function MissingTransactionPanel({ tools, accountId, locked, prefill, onC
                   {!locked && active && (
                     <div className="recon-actions">
                       <button className="text-button" disabled={busy} onClick={() => open({ kind: "edit", record })} aria-label={`Edit ${shown.payee} ${formatCents(shown.amountCents)}`}>Edit</button>
-                      <button className="text-button" disabled={busy} onClick={() => { setReversing(record); setReverseReason(""); setServerError(null); setMode(null); }} aria-label={`Reverse ${shown.payee} ${formatCents(shown.amountCents)}`}>Reverse</button>
+                      <button className="text-button danger-text" disabled={busy} onClick={() => { setReversing(record); setReverseReason(""); setServerError(null); setMode(null); }} aria-label={`Reverse ${shown.payee} ${formatCents(shown.amountCents)}`}>Reverse</button>
                     </div>
                   )}
                   {reversing?.id === record.id && (
@@ -232,7 +232,7 @@ export function MissingTransactionPanel({ tools, accountId, locked, prefill, onC
                       <label>Reason for reversing<input value={reverseReason} onChange={(event) => setReverseReason(event.target.value)} /></label>
                       {serverError && <div className="data-state-message error" role="alert">{serverError}</div>}
                       <div className="recon-actions">
-                        <button className="primary-button" disabled={busy} onClick={() => void confirmReverse()}>Confirm reversal</button>
+                        <button className="primary-button danger-text" disabled={busy} onClick={() => void confirmReverse()}>Confirm reversal</button>
                         <button className="secondary-button" disabled={busy} onClick={() => setReversing(null)}>Cancel</button>
                       </div>
                     </div>

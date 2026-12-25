@@ -96,7 +96,7 @@ export function ChartOfAccounts({ companyId, accounts, provider, mode, revision,
       const protectedAccount = account.systemManaged || account.hasJournalReferences
       return <tr key={account.id}><td>{account.code}</td><td>{account.name}</td><td>{account.description || '—'}</td><td>{labels[account.accountClass]}</td><td>{account.status === 'active' ? 'Active' : 'Archived'}{account.systemManaged && ' (system)'}</td>
         {manageable && <td><div className="accounting-actions"><button className="secondary-button" disabled={busy} onClick={() => startEdit(account)}>Edit {account.name}</button>
-          <button className="secondary-button" disabled={busy || account.status !== 'active' || protectedAccount} onClick={() => { setError(''); setForm(null); setArchiving(account) }}>Archive {account.name}</button></div>
+          <button className="secondary-button danger-text" disabled={busy || account.status !== 'active' || protectedAccount} onClick={() => { setError(''); setForm(null); setArchiving(account) }}>Archive {account.name}</button></div>
           {protectedAccount && <small>{account.systemManaged ? 'System account' : 'Referenced by a journal'}: number, type, and status are protected.</small>}</td>}</tr>
     })}</tbody></table></div> : <p>No accounts match these filters.</p>}
     {form && <form className="accounting-form" onSubmit={save}>
@@ -113,7 +113,7 @@ export function ChartOfAccounts({ companyId, accounts, provider, mode, revision,
     </form>}
     {archiving && <div className="data-state-message" role="group" aria-label="Confirm account archive">
       <strong>Archive “{archiving.name}”?</strong><p>It will remain in the chart as archived and cannot be used in new drafts.</p>
-      <div className="accounting-actions"><button className="primary-button" disabled={busy} onClick={archive}>Confirm archive</button><button className="secondary-button" disabled={busy} onClick={() => setArchiving(null)}>Cancel</button></div>
+      <div className="accounting-actions"><button className="primary-button danger-text" disabled={busy} onClick={archive}>Confirm archive</button><button className="secondary-button" disabled={busy} onClick={() => setArchiving(null)}>Cancel</button></div>
     </div>}
     {audit && <section><h3>Recent account history</h3><p>Showing up to 100 recent account changes.</p>{audit.length ? <ul>{audit.map((event) => <li key={event.id}>
       {event.action} · version {event.resultingVersion} · {event.createdAt} · actor {event.actorId}

@@ -670,7 +670,7 @@ function StatementStep({ account, form, setForm, lines, setLines, previous, lock
         {lines.length > 0 && (
           <div className="data-state-message" role="status">
             {lines.length} statement lines will be matched against your books.{" "}
-            {!locked && <button className="text-button" onClick={() => setLines([])}>Remove them</button>}
+            {!locked && <button className="text-button danger-text" onClick={() => setLines([])}>Remove them</button>}
           </div>
         )}
       </div>

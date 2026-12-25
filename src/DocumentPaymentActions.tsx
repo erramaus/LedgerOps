@@ -117,11 +117,11 @@ export function DocumentPaymentActions({ kind, clientId, book, originalPaidCents
                 <div className="recon-form">
                   <label>Reason for reversal<input value={reason} onChange={(event) => setReason(event.target.value)} /></label>
                   <div className="recon-actions">
-                    <button className="secondary-button" disabled={busy || reason.trim().length < 5} onClick={() => void reverse(payment)}>Confirm reversal</button>
+                    <button className="secondary-button danger-text" disabled={busy || reason.trim().length < 5} onClick={() => void reverse(payment)}>Confirm reversal</button>
                     <button className="text-button" disabled={busy} onClick={() => { setReversingId(null); setReason(''); setError(null) }}>Cancel</button>
                   </div>
                 </div>
-              ) : <button className="text-button" disabled={busy} onClick={() => { setReversingId(payment.id); setError(null) }}>Reverse payment</button>}
+              ) : <button className="text-button danger-text" disabled={busy} onClick={() => { setReversingId(payment.id); setError(null) }}>Reverse payment</button>}
             </div>
           )}
         </div>

@@ -115,7 +115,7 @@ function DiscardWarning({ what, onDiscard, onKeep }: { what: string; onDiscard: 
     <div className="data-state-message error" role="alert" data-testid="discard-warning">
       <strong>Discard unsaved changes?</strong> Your {what} has edits that have not been saved. Continuing will replace them.
       <div className="reset-actions">
-        <button type="button" className="secondary-button" onClick={onDiscard}>Discard changes</button>
+        <button type="button" className="secondary-button danger-text" onClick={onDiscard}>Discard changes</button>
         <button type="button" className="primary-button" onClick={onKeep}>Keep editing</button>
       </div>
     </div>
@@ -454,7 +454,7 @@ export function AccountantTools({
                         <td><input inputMode="decimal" aria-label={`Line ${index + 1} debit`} value={line.debit} onChange={(event) => setJournalForm({ ...journalForm, lines: journalForm.lines.map((item, row) => row === index ? { ...item, debit: event.target.value } : item) })} /></td>
                         <td><input inputMode="decimal" aria-label={`Line ${index + 1} credit`} value={line.credit} onChange={(event) => setJournalForm({ ...journalForm, lines: journalForm.lines.map((item, row) => row === index ? { ...item, credit: event.target.value } : item) })} /></td>
                         <td><input aria-label={`Line ${index + 1} memo`} value={line.memo} onChange={(event) => setJournalForm({ ...journalForm, lines: journalForm.lines.map((item, row) => row === index ? { ...item, memo: event.target.value } : item) })} /></td>
-                        <td><button type="button" className="secondary-button" aria-label={`Remove line ${index + 1}`} disabled={journalForm.lines.length <= 2} onClick={() => setJournalForm({ ...journalForm, lines: journalForm.lines.filter((_, row) => row !== index) })}>Remove</button></td>
+                        <td><button type="button" className="secondary-button danger-text" aria-label={`Remove line ${index + 1}`} disabled={journalForm.lines.length <= 2} onClick={() => setJournalForm({ ...journalForm, lines: journalForm.lines.filter((_, row) => row !== index) })}>Remove</button></td>
                       </tr>
                     ))}
                   </tbody>
@@ -483,7 +483,7 @@ export function AccountantTools({
                   <textarea aria-label="Reversal reason" value={reverseReason} onChange={(event) => setReverseReason(event.target.value)} placeholder="Explain why this posted journal is being reversed." />
                 </label>
                 <div className="reset-actions">
-                  <button className="secondary-button" disabled={journalBusy} onClick={() => void reverseJournal()}>Reverse entry</button>
+                  <button className="secondary-button danger-text" disabled={journalBusy} onClick={() => void reverseJournal()}>Reverse entry</button>
                 </div>
               </div>
             )}

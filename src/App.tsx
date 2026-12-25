@@ -3353,12 +3353,12 @@ function ClientRequests({
                   <p className="muted">Your changes to this request will be lost.</p>
                   <div className="reset-actions">
                     <button className="secondary-button" onClick={() => setConfirmDiscard(false)}>Keep editing</button>
-                    <button className="secondary-button" onClick={() => { onDraftChange(emptyRequestDraft); setConfirmDiscard(false); }}>Discard changes</button>
+                    <button className="secondary-button danger-text" onClick={() => { onDraftChange(emptyRequestDraft); setConfirmDiscard(false); }}>Discard changes</button>
                   </div>
                 </div>
               )}
               <div className="reset-actions">
-                <button className="secondary-button" onClick={() => (dirty ? setConfirmDiscard(true) : onDraftChange(emptyRequestDraft))}>Discard draft</button>
+                <button className="secondary-button danger-text" onClick={() => (dirty ? setConfirmDiscard(true) : onDraftChange(emptyRequestDraft))}>Discard draft</button>
                 <button className="secondary-button" onClick={() => updateDraft({ open: false })}>Close (keep draft)</button>
                 <button className="secondary-button" disabled={!canSubmit || creationStatus === "uncertain" || creationStatus === "verify" || creationStatus === "conflict"} onClick={() => submitDraft("Draft")}>Save Draft</button>
                 <button className="primary-button" disabled={!canSubmit || creationStatus === "uncertain" || creationStatus === "verify" || creationStatus === "conflict"} onClick={() => submitDraft("Waiting for Client")}>Send Request <span>→</span></button>
@@ -5461,7 +5461,7 @@ function Settings({
           <div className="audit-log-list" data-testid="rules-list">
             {sortedRules.length === 0 ? <p className="muted">No rules saved for this client yet.</p> : sortedRules.map((rule, index) => {
               const matches = previewRule(rule, rulePreviewTransactions);
-              return <div className="audit-log-row" key={`${rule.id}-${index}`} data-testid="rule-row"><strong>{rule.name}</strong><span>{rule.enabled ? "Enabled" : "Disabled"} · Priority {rule.priority} · {rule.reviewPriority}</span><span>{rule.category}{rule.memo ? ` · Memo: ${rule.memo}` : ""}</span><span>{matches.length} current match{matches.length === 1 ? "" : "es"}</span><div className="reset-actions"><button className="text-button" disabled={automationStatus !== "ready"} onClick={() => editRule(rule)}>Edit</button><button className="text-button" disabled={automationStatus !== "ready"} onClick={() => void onToggleRule(rule, !rule.enabled)}>{rule.enabled ? "Disable" : "Enable"}</button><button className="text-button" disabled={automationStatus !== "ready"} onClick={() => void onDeleteRule(rule)}>Delete</button></div></div>;
+              return <div className="audit-log-row" key={`${rule.id}-${index}`} data-testid="rule-row"><strong>{rule.name}</strong><span>{rule.enabled ? "Enabled" : "Disabled"} · Priority {rule.priority} · {rule.reviewPriority}</span><span>{rule.category}{rule.memo ? ` · Memo: ${rule.memo}` : ""}</span><span>{matches.length} current match{matches.length === 1 ? "" : "es"}</span><div className="reset-actions"><button className="text-button" disabled={automationStatus !== "ready"} onClick={() => editRule(rule)}>Edit</button><button className="text-button" disabled={automationStatus !== "ready"} onClick={() => void onToggleRule(rule, !rule.enabled)}>{rule.enabled ? "Disable" : "Enable"}</button><button className="text-button danger-text" disabled={automationStatus !== "ready"} onClick={() => void onDeleteRule(rule)}>Delete</button></div></div>;
             })}
           </div>
         </section>
