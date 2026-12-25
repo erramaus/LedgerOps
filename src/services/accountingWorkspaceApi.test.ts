@@ -34,7 +34,7 @@ describe('accounting workspace API adapter', () => {
     await api.edit(company, id, { expectedVersion: 1, memo: 'Test', lines: [] })
     await api.remove(company, id, 1, 'Duplicate')
     const writes = fetch.mock.calls.filter(([, init]) => init?.method)
-    expect(writes).toHaveLength(3)
+    expect(writes).toHaveLength(4)
     for (const [, init] of writes) expect(new Headers(init?.headers).get('X-CSRF-Token')).toBe('session-csrf')
   })
 
@@ -57,12 +57,27 @@ describe('accounting workspace API adapter', () => {
     await expect(createAccountingWorkspaceApiProvider().history(company)).rejects.toMatchObject({ code: 'UNAVAILABLE' })
   })
   it('validates journal audit responses before displaying them', async () => {
-    const audit = { id, recordId: id, actorId: firm, action: 'journal.delete', memo: 'Test', reason: 'Duplicate',
+    const audit = { id, recordId: id, actorId: firm, actorName: 'Fictional Bookkeeper', action: 'journal.delete', memo: 'Test', reason: 'Duplicate', source: 'journal', details: {},
       previousVersion: 1, resultingVersion: 2, createdAt: '2025-01-01T00:00:00.000Z' }
-    vi.stubGlobal('fetch', vi.fn(async () => response({ events: [audit] })))
+    vi.stubGlobal('fetch', vi.fn(async () => response({ events: [audit], nextCursor: null })))
     const api = createAccountingWorkspaceApiProvider()
-    await expect(api.audit!(company)).resolves.toEqual([audit])
-    vi.stubGlobal('fetch', vi.fn(async () => response({ events: [{ ...audit, actorId: 'invalid' }] })))
+    await expect(api.audit!(company)).resolves.toEqual({ events: [audit], nextCursor: null })
+    vi.stubGlobal('fetch', vi.fn(async () => response({ events: [{ ...audit, actorId: 'invalid' }], nextCursor: null })))
+    await expect(api.audit!(company)).rejects.toMatchObject({ code: 'UNAVAILABLE' })
+    vi.stubGlobal('fetch', vi.fn(async () => response({ events: [{ ...audit, actorName: 42 }], nextCursor: null })))
+    await expect(api.audit!(company)).rejects.toMatchObject({ code: 'UNAVAILABLE' })
+  })
+  it('sends exact audit cursors and search terms and rejects malformed cursors', async () => {
+    const cursor = { timestamp: '2025-01-01T00:00:00.123456Z', id, source: 'journal' as const }
+    const fetch = vi.fn(async (_url: string) => response({ events: [], nextCursor: cursor }))
+    vi.stubGlobal('fetch', fetch)
+    const api = createAccountingWorkspaceApiProvider()
+    await expect(api.audit!(company, cursor, ' travel & supplies ')).resolves.toEqual({ events: [], nextCursor: cursor })
+    const url = new URL(fetch.mock.calls[0][0] as string, 'http://localhost')
+    expect(url.searchParams.get('beforeTimestamp')).toBe(cursor.timestamp)
+    expect(url.searchParams.get('beforeSource')).toBe('journal')
+    expect(url.searchParams.get('search')).toBe('travel & supplies')
+    vi.stubGlobal('fetch', vi.fn(async () => response({ events: [], nextCursor: { ...cursor, timestamp: '2025-02-30T00:00:00.123456Z' } })))
     await expect(api.audit!(company)).rejects.toMatchObject({ code: 'UNAVAILABLE' })
   })
   it('sends authenticated account changes and rejects malformed or cross-company results', async () => {

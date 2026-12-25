@@ -1,5 +1,6 @@
 import { validJournalReference, validateCompanyJournalDraft, type CompanyAccountingPeriod, type CompanyJournalEntry, type CompanyJournalLine, type CompanyLedgerAccount } from '../../shared/companyLedger'
 import { validateAccountInput, type AccountInput } from '../../shared/companyAccounts'
+import type { JournalAuditCursor } from '../../shared/journalAudit'
 
 export type DraftLine = { accountId: string; debitCents: number; creditCents: number; memo?: string }
 export type CreateDraft = { date: string; reference?: string | null; memo: string; expectedPeriodVersion: number; lines: DraftLine[] }
@@ -7,7 +8,8 @@ export type EditDraft = { expectedVersion: number; date?: string; expectedPeriod
 export type WorkspacePeriod = CompanyAccountingPeriod & { startDate: string; endDate: string }
 export type HistoryCursor = { date: string; id: string }
 export type HistoryPage = { entries: CompanyJournalEntry[]; nextCursor: HistoryCursor | null }
-export type JournalAuditEvent = { id: string; recordId: string; actorId: string; action: string; memo: string | null; reason: string | null; previousDate?: string | null; date?: string | null; previousReference?: string | null; reference?: string | null; previousVersion: number | null; resultingVersion: number; createdAt: string }
+export type JournalAuditEvent = { id: string; recordId: string; actorId: string; actorName?: string | null; action: string; memo: string | null; reason: string | null; previousDate?: string | null; date?: string | null; previousReference?: string | null; reference?: string | null; previousVersion: number | null; resultingVersion: number; createdAt: string; source: 'journal' | 'validation'; details: Record<string, unknown> }
+export type JournalAuditPage = { events: JournalAuditEvent[]; nextCursor: JournalAuditCursor | null }
 export type AccountAuditEvent = { id: string; recordId: string; actorId: string; action: string; previousVersion: number | null; resultingVersion: number; details: Record<string, unknown>; createdAt: string }
 export type WorkspaceData = { accounts: CompanyLedgerAccount[]; periods: WorkspacePeriod[]; entries: CompanyJournalEntry[]; nextCursor: HistoryCursor | null }
 export type WorkspaceErrorCode = 'UNAUTHORIZED' | 'INVALID' | 'FORBIDDEN' | 'NOT_FOUND' | 'CONFLICT' | 'UNAVAILABLE'
@@ -22,7 +24,7 @@ export interface AccountingWorkspaceProvider {
   remove(companyId: string, entryId: string, expectedVersion: number, reason: string): Promise<void>
   validate(companyId: string, entryId: string): Promise<{ valid: true; version: number }>
   history(companyId: string, before?: HistoryCursor, search?: string): Promise<HistoryPage>
-  audit?(companyId: string): Promise<JournalAuditEvent[]>
+  audit?(companyId: string, before?: JournalAuditCursor, search?: string): Promise<JournalAuditPage>
   createAccount?(companyId: string, input: AccountInput): Promise<CompanyLedgerAccount>
   editAccount?(companyId: string, accountId: string, expectedVersion: number, input: AccountInput): Promise<CompanyLedgerAccount>
   archiveAccount?(companyId: string, accountId: string, expectedVersion: number): Promise<CompanyLedgerAccount>

@@ -36,9 +36,23 @@ This development-only workspace has two separate sources:
   with a reason; none of these actions posts a journal.
 
   **Journal History** searches references, journal descriptions and ISO dates across
-  database pages. Its audit search filters only the latest 100 journal audit
-  events, including deletions; older audit events remain stored but are not
-  displayed there.
+  database pages. The separate journal audit search covers all available journal
+  audit and validation events, including deleted drafts; results are newest first.
+  Use **Load more audit events** to retrieve older results. Each request is limited
+  to 50 events and uses the original microsecond timestamp and event ID as its
+  cursor. New events appear on refresh; pagination is not a frozen snapshot.
+  Each event labels its date and time, action, actor, journal reference,
+  description and expandable change details. Changes show the previously
+  recorded and updated values where available.
+  New journal events retain the display name from the verified OIDC session, when
+  available, alongside the user ID. Older events are not rewritten: if their
+  actor is the currently authenticated user, the current verified session name
+  is shown; otherwise they show **Unknown user** until a verifiable name is
+  available in that event. A current name is not necessarily the historical name.
+  Audit search includes these names as well as actor IDs.
+  Older events may lack references, dates, or snapshots that were not recorded.
+  Validation events are recorded only for checks made through the new connected
+  workspace action; past checks and the legacy read-only API were not audited.
 
 ## Start the connected development environment
 
@@ -78,7 +92,9 @@ It is not registered in the normal production migration list. An existing
 workspace with duplicate account names cannot be upgraded until those
 duplicates are resolved; the migration rolls back rather than altering the
 records. A separate local-only version 14 adds journal references and safe
-draft date changes; existing entries remain intact. Neither local migration
+draft date changes. Local-only version 15 adds audit pagination indexes and a
+separate append-only, company-scoped validation event table; existing audit
+records and journal versions remain intact. None of these local migrations
 is in the production registry. Use this launcher rather than the standard
 migration CLI against the workspace database. If the normal migration
 registry later reaches version 13, reconcile the local version sequence
@@ -100,8 +116,8 @@ existing `dist-server` directory; production builds should use a clean checkout.
 
 Use Ctrl+C to stop the two application processes. The named PostgreSQL and
 Keycloak containers remain available for the next start. Stopping either
-container does not remove its volume. The connected Journal History displays
-up to the latest 100 journal audit events, including soft-deletion reasons.
+container does not remove its volume. The connected Journal History includes
+soft-deletion reasons when they were recorded.
 
 If Connected PostgreSQL reports that the local accounting service is
 unavailable after an account-management upgrade, stop the **old** launcher

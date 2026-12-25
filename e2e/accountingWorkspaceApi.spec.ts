@@ -80,6 +80,7 @@ test('searches and paginates history through the test API', async ({ page }) => 
     const url = new URL(route.request().url())
     if (url.pathname.endsWith('/accounts')) return route.fulfill({ json: { accounts: [] } })
     if (url.pathname.endsWith('/periods')) return route.fulfill({ json: { periods: [] } })
+    if (url.pathname.endsWith('/journal-audit')) return route.fulfill({ json: { events: [], nextCursor: null } })
     historyRequests.push(url.search)
     if (!url.searchParams.has('search')) return route.fulfill({ json: { history: { entries: [], nextCursor: null } } })
     const second = url.searchParams.has('beforeId')
@@ -95,6 +96,73 @@ test('searches and paginates history through the test API', async ({ page }) => 
   await page.getByRole('button', { name: 'Load more entries' }).click()
   await expect(page.getByText('Travel older')).toBeVisible()
   expect(historyRequests.filter((query) => new URLSearchParams(query).get('search') === 'travel')).toHaveLength(2)
+})
+
+test('paginates and searches audit history across server pages', async ({ page }) => {
+  const companyId = 'c0ffee00-0000-4000-8000-000000000002'
+  const id = 'c0ffee00-0000-4000-8000-000000000003'
+  const olderId = 'c0ffee00-0000-4000-8000-000000000004'
+  const actorId = 'c0ffee00-0000-4000-8000-000000000005'
+  const cursor = { timestamp: '2025-01-15T12:34:56.123456Z', id, source: 'journal' }
+  const event = (eventId: string, memo: string) => ({
+    id: eventId, recordId: id, actorId, actorName: eventId === id ? 'Fictional Bookkeeper' : null,
+    action: 'journal.update', memo, reference: 'JE-001', previousReference: 'JE-000',
+    date: '2025-01-15', previousDate: '2025-01-14', source: 'journal',
+    reason: null, previousVersion: 1, resultingVersion: 2, createdAt: '2025-01-15T12:34:56.123Z',
+    details: {
+      previous: { date: '2025-01-14', reference: 'JE-000', memo: 'Before' },
+      current: { date: '2025-01-15', reference: 'JE-001', memo: 'After' },
+    },
+  })
+  const auditQueries: string[] = []
+  await page.route('**/api/auth/session', (route) => route.fulfill({ json: {
+    configured: true, authenticated: true, user: { sub: 'fictional-owner' }, csrfToken: 'fictional-token',
+  } }))
+  await page.route('**/api/ledger/**', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/accounts')) return route.fulfill({ json: { accounts: [] } })
+    if (url.pathname.endsWith('/periods')) return route.fulfill({ json: { periods: [] } })
+    if (url.pathname.endsWith('/journal-history')) return route.fulfill({ json: { history: { entries: [], nextCursor: null } } })
+    auditQueries.push(url.search)
+    const search = url.searchParams.get('search')
+    if (search === 'fail') return route.fulfill({ status: 503, json: { error: 'Test failure' } })
+    if (search === 'missing') return route.fulfill({ json: { events: [], nextCursor: null } })
+    if (search === 'rare') return route.fulfill({ json: { events: [event(olderId, 'Rare older event')], nextCursor: null } })
+    if (search === 'Fictional Bookkeeper') return route.fulfill({ json: { events: [event(id, 'Newer event')], nextCursor: null } })
+    if (url.searchParams.has('beforeId')) return route.fulfill({ json: { events: [event(olderId, 'Older event')], nextCursor: null } })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    return route.fulfill({ json: { events: [event(id, 'Newer event')], nextCursor: cursor } })
+  })
+  await page.goto(`./e2e/fixtures/accountingWorkspace.html?mode=api&company=${companyId}`)
+  await page.getByRole('tab', { name: 'Journal History' }).click()
+  await expect(page.getByText('Loading journal audit history...')).toBeVisible()
+  const audit = page.getByRole('region', { name: 'Journal audit history' })
+  await expect(audit.getByText('Newer event', { exact: false })).toBeVisible()
+  const newerEvent = audit.getByRole('listitem').filter({ hasText: 'Newer event' })
+  await expect(newerEvent).toContainText('Date and time')
+  await expect(newerEvent).toContainText('Action')
+  await expect(newerEvent).toContainText('Performed by')
+  await expect(newerEvent).toContainText(`Fictional Bookkeeper (ID: ${actorId})`)
+  await expect(newerEvent).toContainText('Journal reference')
+  await expect(newerEvent).toContainText('Description')
+  await expect(newerEvent).toContainText('Change details')
+  await newerEvent.getByText('View change details').click()
+  await expect(newerEvent.getByText('Previous: Date: 2025-01-14 · Reference: JE-000 · Description: Before')).toBeVisible()
+  await expect(newerEvent.getByText('Updated: Date: 2025-01-15 · Reference: JE-001 · Description: After')).toBeVisible()
+  await audit.getByRole('button', { name: 'Load more audit events' }).click()
+  await expect(audit.getByText('Older event', { exact: false })).toBeVisible()
+  const olderEvent = audit.getByRole('listitem').filter({ hasText: 'Older event' })
+  await expect(olderEvent).toContainText(`Unknown user (ID: ${actorId})`)
+  await expect(audit.getByText('End of audit history.')).toBeVisible()
+  expect(auditQueries.some((query) => new URLSearchParams(query).get('beforeTimestamp') === cursor.timestamp)).toBe(true)
+  await page.getByLabel('Search journal audit history').fill('rare')
+  await expect(audit.getByText('Rare older event', { exact: false })).toBeVisible()
+  await page.getByLabel('Search journal audit history').fill('Fictional Bookkeeper')
+  await expect(audit.getByText('Newer event', { exact: false })).toBeVisible()
+  await page.getByLabel('Search journal audit history').fill('missing')
+  await expect(audit.getByText('No audit events match this search.')).toBeVisible()
+  await page.getByLabel('Search journal audit history').fill('fail')
+  await expect(audit.getByRole('alert')).toContainText('unavailable')
 })
 
 test('fixture switches providers without using demo company identifiers for the API', async ({ page }) => {

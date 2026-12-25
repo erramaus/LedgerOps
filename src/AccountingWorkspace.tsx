@@ -1,10 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { CompanyJournalEntry } from '../shared/companyLedger'
 import { MAX_COMPANY_JOURNAL_TOTAL_CENTS, validJournalReference } from '../shared/companyLedger'
 import { isValidIsoDate } from '../shared/period'
 import { formatCents } from '../shared/reconciliation'
 import { defaultJournalDate, journalReadiness, parseAmountCents, type JournalLineText } from './services/journalForm'
-import { fictionalWorkspaceProvider, WorkspaceError, type AccountingWorkspaceProvider, type HistoryPage, type JournalAuditEvent, type WorkspaceData } from './services/accountingWorkspaceProvider'
+import { fictionalWorkspaceProvider, WorkspaceError, type AccountingWorkspaceProvider, type HistoryPage, type JournalAuditPage, type WorkspaceData } from './services/accountingWorkspaceProvider'
 import { ChartOfAccounts } from './ChartOfAccounts'
 
 type Form = { date: string; reference: string; memo: string; lines: JournalLineText[]; entry: CompanyJournalEntry | null }
@@ -12,6 +12,31 @@ const emptyLines = (): JournalLineText[] => [{ accountId: '', debit: '', credit:
 const amount = (cents: number) => cents ? `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}` : ''
 const message = (error: unknown) => error instanceof WorkspaceError && error.code === 'FORBIDDEN'
   ? `Permission denied: ${error.message}` : error instanceof Error ? error.message : 'The accounting workspace is unavailable.'
+const auditAction = (action: string) => ({
+  'journal.draft': 'Draft created', 'journal.update': 'Draft edited', 'journal.delete': 'Draft deleted',
+  'journal.validation': 'Draft validated', 'journal.validation_failed': 'Validation failed',
+} as Record<string, string>)[action] ?? action
+
+function snapshot(value: unknown, accounts: WorkspaceData['accounts']): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Not recorded'
+  const data = value as Record<string, unknown>
+  const parts: string[] = []
+  for (const [key, label] of [['date', 'Date'], ['reference', 'Reference'], ['memo', 'Description']] as const) {
+    if (key in data && (typeof data[key] === 'string' || data[key] === null)) parts.push(`${label}: ${data[key] || '(none)'}`)
+  }
+  if (Array.isArray(data.lines)) {
+    const lines = data.lines.map((value: unknown) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return 'Line unavailable'
+      const line = value as Record<string, unknown>
+      const account = accounts.find((item) => item.id === line.accountId)?.name ?? 'Account unavailable'
+      const debit = typeof line.debitCents === 'number' && Number.isSafeInteger(line.debitCents) ? formatCents(line.debitCents) : 'unavailable'
+      const credit = typeof line.creditCents === 'number' && Number.isSafeInteger(line.creditCents) ? formatCents(line.creditCents) : 'unavailable'
+      return `${account}: debit ${debit}, credit ${credit}${typeof line.memo === 'string' && line.memo ? `, ${line.memo}` : ''}`
+    })
+    parts.push(`Lines: ${lines.join('; ')}`)
+  }
+  return parts.join(' · ') || 'Not recorded'
+}
 
 export function AccountingWorkspace({ companyId, companyName, provider = fictionalWorkspaceProvider, mode = 'fictional' }: {
   companyId: string; companyName: string; provider?: AccountingWorkspaceProvider; mode?: 'fictional' | 'test-api' | 'local-api'
@@ -26,7 +51,11 @@ export function AccountingWorkspace({ companyId, companyName, provider = fiction
   const [deleting, setDeleting] = useState<CompanyJournalEntry | null>(null)
   const [reason, setReason] = useState('')
   const [section, setSection] = useState<'accounts' | 'periods' | 'drafts' | 'history'>('accounts')
-  const [audit, setAudit] = useState<JournalAuditEvent[] | null>(null)
+  const [audit, setAudit] = useState<(JournalAuditPage & { query: string; companyId: string }) | null>(null)
+  const [auditSearch, setAuditSearch] = useState('')
+  const [auditLoading, setAuditLoading] = useState(false)
+  const [auditError, setAuditError] = useState('')
+  const auditRun = useRef(0)
   const [historySearch, setHistorySearch] = useState('')
   const [historyResults, setHistoryResults] = useState<(HistoryPage & { query: string }) | null>(null)
   const [historySearching, setHistorySearching] = useState(false)
@@ -40,12 +69,24 @@ export function AccountingWorkspace({ companyId, companyName, provider = fiction
   }, [companyId, provider, revision])
 
   useEffect(() => {
-    if (section !== 'history' || mode !== 'local-api' || !provider.audit) return
-    let active = true
+    const run = ++auditRun.current
+    if (section !== 'history' || mode === 'fictional' || !provider.audit) {
+      setAudit(null); setAuditLoading(false); setAuditError('')
+      return
+    }
+    const query = auditSearch.trim()
     setAudit(null)
-    provider.audit(companyId).then((events) => { if (active) setAudit(events) }, (failure: unknown) => { if (active) setError(message(failure)) })
-    return () => { active = false }
-  }, [companyId, mode, provider, revision, section])
+    setAuditLoading(true)
+    setAuditError('')
+    const timer = setTimeout(() => {
+      provider.audit!(companyId, undefined, query || undefined).then((page) => {
+        if (auditRun.current === run) { setAudit({ ...page, query, companyId }); setAuditLoading(false) }
+      }, (failure: unknown) => {
+        if (auditRun.current === run) { setAuditError(message(failure)); setAuditLoading(false) }
+      })
+    }, query ? 250 : 0)
+    return () => { clearTimeout(timer); auditRun.current++ }
+  }, [auditSearch, companyId, mode, provider, revision, section])
 
   useEffect(() => {
     const query = historySearch.trim()
@@ -72,8 +113,7 @@ export function AccountingWorkspace({ companyId, companyName, provider = fiction
   const searchedPage = search && historyResults?.query === search ? historyResults : null
   const entries = search ? searchedPage?.entries ?? [] : data?.entries ?? []
   const nextCursor = search ? searchedPage?.nextCursor : data?.nextCursor
-  const auditEvents = audit?.filter((event) => !search
-    || `${event.memo ?? ''} ${event.action} ${event.reason ?? ''} ${event.createdAt} ${event.reference ?? ''} ${event.previousReference ?? ''}`.toLowerCase().includes(search.toLowerCase()))
+  const auditPage = audit?.query === auditSearch.trim() && audit.companyId === companyId ? audit : null
   const readiness = form ? journalReadiness(form.lines) : null
   const invalidAmounts = form?.lines.some((line) => Number.isNaN(parseAmountCents(line.debit)) || Number.isNaN(parseAmountCents(line.credit)))
   const selectedPeriod = data?.periods.find((period) => period.key === form?.date.slice(0, 7))
@@ -132,6 +172,16 @@ export function AccountingWorkspace({ companyId, companyName, provider = fiction
       }
     } catch (failure) { setError(message(failure)) } finally { setBusy(false) }
   }
+  const loadMoreAudit = async () => {
+    if (!provider.audit || !auditPage?.nextCursor || auditLoading) return
+    const run = auditRun.current
+    setAuditLoading(true); setAuditError('')
+    try {
+      const page = await provider.audit(companyId, auditPage.nextCursor, auditPage.query || undefined)
+      if (auditRun.current === run) setAudit((current) => current && ({ ...current, events: [...current.events, ...page.events], nextCursor: page.nextCursor }))
+    } catch (failure) { if (auditRun.current === run) setAuditError(message(failure)) }
+    finally { if (auditRun.current === run) setAuditLoading(false) }
+  }
   const validateSaved = async (entry: CompanyJournalEntry) => {
     setBusy(true); setError(''); setNotice('')
     try {
@@ -165,7 +215,36 @@ export function AccountingWorkspace({ companyId, companyName, provider = fiction
         </article>
       })}
       {nextCursor && <button className="secondary-button" disabled={busy} onClick={loadMore}>Load more entries</button>}
-      {section === 'history' && mode === 'local-api' && <section><h3>Recent journal audit history</h3><p>Showing up to 100 most recent journal events, including deletions. Search filters only these recent events.</p>{auditEvents && (auditEvents.length ? <ul>{auditEvents.map((event) => <li key={event.id}>{event.action} · {event.memo ?? 'Journal'} · version {event.resultingVersion} · {event.createdAt} · actor {event.actorId} · {event.recordId}{event.previousDate && event.date && event.previousDate !== event.date ? ` · Date: ${event.previousDate} → ${event.date}` : ''}{event.previousReference !== undefined && event.previousReference !== event.reference ? ` · Reference: ${event.previousReference ?? '(none)'} → ${event.reference ?? '(none)'}` : ''}{event.reason ? ` · Reason: ${event.reason}` : ''}</li>)}</ul> : <p>{search ? 'No recent audit events match this search.' : 'No journal audit events yet.'}</p>)}</section>}
+      {section === 'history' && mode !== 'fictional' && provider.audit && <section aria-label="Journal audit history">
+        <h3>Journal audit history</h3>
+        <p>Newest events first, including deleted drafts. Search covers all journal audit records.</p>
+        <label>Search journal audit history<input value={auditSearch} maxLength={200} placeholder="Reference, description, action or user" onChange={(event) => setAuditSearch(event.target.value)} /></label>
+        {auditLoading && <p role="status">Loading journal audit history...</p>}
+        {auditError && <div role="alert">{auditError} {!auditPage && <button className="text-button" onClick={() => setRevision((value) => value + 1)}>Retry audit history</button>}</div>}
+        {auditPage && (auditPage.events.length ? <ul>{auditPage.events.map((event) => {
+          const hasSnapshots = 'previous' in event.details || 'current' in event.details
+          return <li key={`${event.source}:${event.id}`}>
+            <dl className="accounting-audit-event">
+              <div><dt>Date and time</dt><dd><time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleString()}</time></dd></div>
+              <div><dt>Action</dt><dd>{auditAction(event.action)} · Version {event.resultingVersion}</dd></div>
+              <div><dt>Performed by</dt><dd>{event.actorName ?? 'Unknown user'} (ID: {event.actorId})</dd></div>
+              <div><dt>Journal reference</dt><dd>{event.reference ?? 'Not recorded'}</dd></div>
+              <div><dt>Description</dt><dd>{event.memo ?? 'Not recorded'}</dd></div>
+              <div><dt>Change details</dt><dd><details><summary>View change details</summary>
+                {hasSnapshots
+                  ? <>
+                    {'previous' in event.details && <p>Previous: {snapshot(event.details.previous, data.accounts)}</p>}
+                    {'current' in event.details && <p>Updated: {snapshot(event.details.current, data.accounts)}</p>}
+                  </>
+                  : <p>Recorded values: {snapshot(event.details, data.accounts)}</p>}
+                {event.reason && <p>Reason: {event.reason}</p>}
+              </details></dd></div>
+            </dl>
+          </li>
+        })}</ul> : <p>{auditSearch.trim() ? 'No audit events match this search.' : 'No journal audit events yet.'}</p>)}
+        {auditPage?.nextCursor ? <button className="secondary-button" disabled={auditLoading} onClick={loadMoreAudit}>Load more audit events</button>
+          : auditPage && auditPage.events.length > 0 && <p>End of audit history.</p>}
+      </section>}
       {deleting && <div className="data-state-message" role="group" aria-label="Confirm draft deletion"><strong>Delete “{deleting.memo}”?</strong><p>{mode === 'fictional' ? 'This removes the draft from the fictional workspace.' : 'This soft-deletes the draft in the test ledger.'}</p><label>Reason for deletion<input value={reason} maxLength={2000} onChange={(event) => setReason(event.target.value)} /></label><div className="accounting-actions"><button className="primary-button" disabled={busy} onClick={remove}>Confirm delete</button><button className="secondary-button" disabled={busy} onClick={() => setDeleting(null)}>Cancel</button></div></div>}
       {form && <form className="accounting-form" onSubmit={save}>
         <h3>{form.entry ? 'Edit journal draft' : 'New journal draft'}</h3>

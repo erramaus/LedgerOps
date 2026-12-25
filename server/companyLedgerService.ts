@@ -12,6 +12,7 @@ import {
   type CompanyJournalDraftResult,
 } from '../shared/companyLedger.js'
 import { isValidIsoDate } from '../shared/period.js'
+import { validJournalAuditCursor, type JournalAuditCursor } from '../shared/journalAudit.js'
 import { validateAccountInput, type AccountInput } from '../shared/companyAccounts.js'
 import { SESSION_ABSOLUTE_MS } from './config.js'
 import {
@@ -37,12 +38,13 @@ type ActorIdentity = Readonly<{
   firmId: string
   userId: string
   expiresAt: number
+  name: string | null
 }>
 
 const issuedActors = new WeakMap<object, ActorIdentity>()
 
 type AuthenticatedSession = {
-  user?: { sub?: unknown }
+  user?: { sub?: unknown; name?: unknown }
   ownerIdentity?: { issuer?: unknown; firmId?: unknown; userId?: unknown }
   authenticatedAt?: unknown
 }
@@ -91,6 +93,7 @@ export type CompanyLedgerAuditEvent = {
   id: string
   recordId: string
   actorId: string
+  actorName: string | null
   action: string
   memo: string | null
   date: string | null
@@ -101,6 +104,14 @@ export type CompanyLedgerAuditEvent = {
   previousVersion: number | null
   resultingVersion: number
   createdAt: string
+  source: 'journal' | 'validation'
+  details: Record<string, unknown>
+}
+
+function verifiedDisplayName(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const name = value.trim()
+  return name.length > 0 && name.length <= 200 && !/[\u0000-\u001f\u007f-\u009f]/.test(name) ? name : null
 }
 
 type AuthorizedActor = ActorIdentity & { role: 'owner' | 'bookkeeper' | 'client_viewer' }
@@ -212,6 +223,7 @@ export function companyLedgerActorFromSession(
     firmId,
     userId,
     expiresAt: authenticatedAt + SESSION_ABSOLUTE_MS,
+    name: verifiedDisplayName(identity.user?.name),
   }))
   return token as CompanyLedgerActor
 }
@@ -480,7 +492,11 @@ export class PostgresCompanyLedgerService {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb)`,
       [
         randomUUID(), actor.firmId, companyId, recordType, recordId, actor.userId, action,
-        previousVersion, resultingVersion, JSON.stringify(details),
+        previousVersion, resultingVersion, JSON.stringify({
+          ...details,
+          ...(this.localAccountManagement && recordType === 'journal-entry' && actor.name
+            ? { actorIdentity: { source: 'oidc-session', name: actor.name } } : {}),
+        }),
       ],
     )
   }
@@ -527,7 +543,7 @@ export class PostgresCompanyLedgerService {
     const result = await client.query<JournalRow>(
       `SELECT id, period_key, entry_date, memo, status, version, created_at, updated_at${this.localAccountManagement ? ', reference' : ''}
        FROM company_journal_entries
-       WHERE firm_id = $1 AND company_id = $2 AND id = $3 ${lock ? 'FOR UPDATE' : 'FOR SHARE'}`,
+       WHERE firm_id = $1 AND company_id = $2 AND id = $3 ${lock ? 'FOR UPDATE' : actor.role === 'client_viewer' ? '' : 'FOR SHARE'}`,
       [actor.firmId, companyId, entryId],
     )
     const row = result.rows[0]
@@ -963,9 +979,13 @@ export class PostgresCompanyLedgerService {
     actor: CompanyLedgerActor,
     companyId: string,
     entryId: string,
+    recordValidation = false,
   ): Promise<CompanyLedgerDraftValidation> {
     assertUuid(companyId, 'company ID')
     assertUuid(entryId, 'journal ID')
+    if (recordValidation && !this.localAccountManagement) {
+      throw new CompanyLedgerServiceError('FORBIDDEN', 'Validation audit is available only locally.')
+    }
     return this.transaction(async (client) => {
       const identity = await this.authorize(client, actor, companyId, false)
       const entry = await this.loadDraft(client, identity, companyId, entryId)
@@ -985,6 +1005,17 @@ export class PostgresCompanyLedgerService {
         createdAt: entry.createdAt,
         updatedAt: entry.updatedAt,
       }, false)
+      if (recordValidation) {
+        await client.query(
+          `INSERT INTO ledgerops_local_journal_validations
+           (id, firm_id, company_id, entry_id, actor_id, entry_version, valid, details)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb)`,
+          [randomUUID(), identity.firmId, companyId, entry.id, identity.userId, entry.version, result.ok,
+            JSON.stringify({ memo: entry.memo, reference: entry.reference ?? null, date: entry.date,
+              ...(identity.name ? { actorIdentity: { source: 'oidc-session', name: identity.name } } : {}),
+              ...(result.ok ? {} : { reason: result.message }) })],
+        )
+      }
       return { ...result, version: entry.version }
     })
   }
@@ -1019,6 +1050,7 @@ export class PostgresCompanyLedgerService {
       await this.audit(client, identity, companyId, 'journal-entry', entryId, 'journal.delete', expectedVersion, expectedVersion + 1, {
         reason: reason.trim(),
         memo: current.memo,
+        ...(this.localAccountManagement ? { date: current.date, reference: current.reference ?? null } : {}),
         lines: current.lines,
       })
       return { id: entryId, status: 'deleted', version: expectedVersion + 1 }
@@ -1086,9 +1118,32 @@ export class PostgresCompanyLedgerService {
     })
   }
 
-  async readJournalAudit(actor: CompanyLedgerActor, companyId: string): Promise<CompanyLedgerAuditEvent[]> {
+  async readJournalAudit(
+    actor: CompanyLedgerActor,
+    companyId: string,
+    options: { limit?: number; before?: JournalAuditCursor; search?: string } = {},
+  ): Promise<{ events: CompanyLedgerAuditEvent[]; nextCursor: JournalAuditCursor | null }> {
+    assertUuid(companyId, 'company ID')
+    if (!plainObject(options)) throw new CompanyLedgerServiceError('INVALID', 'Invalid journal audit options.')
+    const limit = options.limit ?? 50
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new CompanyLedgerServiceError('INVALID', 'Journal audit limit must be between 1 and 100.')
+    }
+    if (options.before !== undefined && !validJournalAuditCursor(options.before)) {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid journal audit cursor.')
+    }
+    if (options.search !== undefined && (typeof options.search !== 'string' || options.search.length > 200 || options.search.includes('\0'))) {
+      throw new CompanyLedgerServiceError('INVALID', 'Invalid journal audit search.')
+    }
     return this.transaction(async (client) => {
       const identity = await this.authorize(client, actor, companyId, false)
+      const searchFields = `details->>'memo', details->>'reference', details->>'date', details->>'reason',
+        details #>> '{previous,memo}', details #>> '{previous,reference}', details #>> '{previous,date}',
+        details #>> '{current,memo}', details #>> '{current,reference}', details #>> '{current,date}',
+        details::text, actor_id::text, created_at::text,
+        CASE WHEN details #>> '{actorIdentity,source}' = 'oidc-session'
+          THEN details #>> '{actorIdentity,name}' END,
+        CASE WHEN $8::boolean AND actor_id = $9::uuid THEN $10::text END`
       const result = await client.query<{
         id: string
         record_id: string
@@ -1103,22 +1158,53 @@ export class PostgresCompanyLedgerService {
         previous_version: number | null
         resulting_version: number
         created_at: Date
+        cursor_timestamp: string
+        source: 'journal' | 'validation'
+        details: Record<string, unknown>
       }>(
-        `SELECT id, record_id, actor_id, action, COALESCE(details->>'memo', details #>> '{current,memo}') AS memo,
+        `WITH events AS (
+           (SELECT id, record_id, actor_id, action, previous_version, resulting_version, details, created_at, 'journal'::text AS source
+            FROM company_ledger_audit
+            WHERE firm_id = $1 AND company_id = $2 AND record_type = 'journal-entry'
+              AND ($3::timestamptz IS NULL OR (created_at, id, 'journal'::text) < ($3::timestamptz, $4::uuid, $5::text))
+              AND ($6::text = '' OR strpos(lower(concat_ws(' ', ${searchFields}, action,
+                CASE action WHEN 'journal.draft' THEN 'draft created' WHEN 'journal.update' THEN 'draft edited'
+                  WHEN 'journal.delete' THEN 'draft deleted' ELSE action END, record_id)), lower($6)) > 0)
+            ORDER BY created_at DESC, id DESC LIMIT $7)
+           ${this.localAccountManagement ? `UNION ALL
+           (SELECT id, entry_id::text AS record_id, actor_id,
+              CASE WHEN valid THEN 'journal.validation' ELSE 'journal.validation_failed' END AS action,
+              NULL::integer AS previous_version, entry_version AS resulting_version, details, created_at, 'validation'::text AS source
+            FROM ledgerops_local_journal_validations
+            WHERE firm_id = $1 AND company_id = $2
+              AND ($3::timestamptz IS NULL OR (created_at, id, 'validation'::text) < ($3::timestamptz, $4::uuid, $5::text))
+              AND ($6::text = '' OR strpos(lower(concat_ws(' ', ${searchFields},
+                CASE WHEN valid THEN 'journal.validation draft validated' ELSE 'journal.validation_failed validation failed' END,
+                entry_id::text)), lower($6)) > 0)
+            ORDER BY created_at DESC, id DESC LIMIT $7)` : ''}
+         )
+         SELECT id, record_id, actor_id, action, COALESCE(details->>'memo', details #>> '{current,memo}') AS memo,
                 COALESCE(details->>'date', details #>> '{current,date}') AS date,
                 details #>> '{previous,date}' AS previous_date,
                 COALESCE(details->>'reference', details #>> '{current,reference}') AS reference,
                 details #>> '{previous,reference}' AS previous_reference,
-                details->>'reason' AS reason, previous_version, resulting_version, created_at
-         FROM company_ledger_audit
-         WHERE firm_id = $1 AND company_id = $2 AND record_type = 'journal-entry'
-         ORDER BY created_at DESC, id DESC LIMIT 100`,
-        [identity.firmId, companyId],
+                details->>'reason' AS reason, previous_version, resulting_version, created_at, details, source,
+                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_timestamp
+         FROM events ORDER BY created_at DESC, id DESC, source DESC LIMIT $7`,
+        [identity.firmId, companyId, options.before?.timestamp ?? null, options.before?.id ?? null,
+          options.before?.source ?? null, options.search?.trim() ?? '', limit + 1,
+          this.localAccountManagement, identity.userId, identity.name],
       )
-      return result.rows.map((row) => ({
+      const rows = result.rows.slice(0, limit)
+      const events = rows.map((row) => ({
         id: row.id,
         recordId: row.record_id,
         actorId: row.actor_id,
+        actorName: this.localAccountManagement
+          ? (plainObject(row.details.actorIdentity) && row.details.actorIdentity.source === 'oidc-session'
+            ? verifiedDisplayName(row.details.actorIdentity.name) : null)
+            ?? (row.actor_id === identity.userId ? identity.name : null)
+          : null,
         action: row.action,
         memo: row.memo,
         date: row.date,
@@ -1129,7 +1215,12 @@ export class PostgresCompanyLedgerService {
         previousVersion: row.previous_version,
         resultingVersion: row.resulting_version,
         createdAt: row.created_at.toISOString(),
+        source: row.source,
+        details: row.details,
       }))
+      const last = rows.at(-1)
+      return { events, nextCursor: result.rows.length > limit && last
+        ? { timestamp: last.cursor_timestamp, id: last.id, source: last.source } : null }
     })
   }
 }

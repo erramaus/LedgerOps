@@ -6,6 +6,7 @@ import pg from 'pg'
 import { migrations, runMigrations } from '../server/migrations.js'
 import { localAccountingMigration } from '../server/localAccountingMigration.js'
 import { localJournalMigration } from '../server/localJournalMigration.js'
+import { localJournalAuditMigration } from '../server/localJournalAuditMigration.js'
 import { COMPANY_LEDGER_CONTEXT_SETTING, createCompanyLedgerContextToken } from '../server/companyLedgerContext.js'
 
 type Settings = {
@@ -98,7 +99,7 @@ async function provisionDatabase(value: Settings) {
     if (check.rows[0]?.db !== 'ledgerops_workspace_dev' || check.rows[0].major !== 18) throw new LocalSetupError('Unexpected PostgreSQL workspace target.')
     phase = 'database migrations'
     try {
-      await runMigrations(admin, [...migrations, localAccountingMigration, localJournalMigration])
+      await runMigrations(admin, [...migrations, localAccountingMigration, localJournalMigration, localJournalAuditMigration])
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === '23505'
         && 'constraint' in error && error.constraint === 'company_ledger_accounts_local_name') {
@@ -177,6 +178,7 @@ async function provisionDatabase(value: Settings) {
       }
       await client.query(`GRANT INSERT ON company_ledger_accounts TO ${role}`)
       await client.query(`GRANT SELECT ON ledgerops_local_system_accounts TO ${role}`)
+      await client.query(`GRANT SELECT, INSERT ON ledgerops_local_journal_validations TO ${role}`)
       await client.query(
         `INSERT INTO ledgerops_local_system_accounts(firm_id,company_id,account_id)
          VALUES($1,$2,$3),($1,$2,$4) ON CONFLICT DO NOTHING`,

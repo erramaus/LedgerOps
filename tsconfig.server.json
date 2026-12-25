@@ -17,6 +17,7 @@
     "shared/**/*.test.ts",
     "server/localAccountingServer.ts",
     "server/localAccountingMigration.ts",
-    "server/localJournalMigration.ts"
+    "server/localJournalMigration.ts",
+    "server/localJournalAuditMigration.ts"
   ]
 }

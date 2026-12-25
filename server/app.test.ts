@@ -114,7 +114,7 @@ describe('local ledger mounting', () => {
     validateJournalDraft: vi.fn(),
     softDeleteJournalDraft: vi.fn(),
     readJournalHistory: vi.fn(async () => ({ entries: [], nextCursor: null })),
-    readJournalAudit: vi.fn(async () => []),
+    readJournalAudit: vi.fn(async () => ({ events: [], nextCursor: null })),
   }
   const companyId = 'c0ffee00-0000-4000-8000-000000000001'
 

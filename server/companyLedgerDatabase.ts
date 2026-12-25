@@ -310,5 +310,38 @@ export async function assertCompanyLedgerRuntimeRole(
       ), false) AS safe`,
     )
     if (!local.rows[0]?.safe) throw new Error('Local account-management database safeguards are missing.')
+    const audit = await client.query<{ safe: boolean }>(
+      `SELECT COALESCE((
+        SELECT relation.relrowsecurity AND relation.relforcerowsecurity
+          AND NOT pg_has_role(current_user, relation.relowner, 'MEMBER')
+          AND has_table_privilege(current_user, relation.oid, 'SELECT')
+          AND has_table_privilege(current_user, relation.oid, 'INSERT')
+          AND NOT has_table_privilege(current_user, relation.oid, 'UPDATE')
+          AND NOT has_table_privilege(current_user, relation.oid, 'DELETE')
+          AND NOT has_table_privilege(current_user, relation.oid, 'TRUNCATE')
+          AND NOT has_table_privilege(current_user, relation.oid, 'TRIGGER')
+          AND (SELECT count(*) FROM pg_policy WHERE polrelid = relation.oid) = 2
+          AND EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = current_schema()
+            AND tablename = relation.relname AND policyname = 'local_validation_read'
+            AND cmd = 'SELECT' AND qual LIKE '%ledgerops_company_scope_allowed%')
+          AND EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = current_schema()
+            AND tablename = relation.relname AND policyname = 'local_validation_insert'
+            AND cmd = 'INSERT' AND with_check LIKE '%ledgerops_company_scope_allowed%')
+          AND (SELECT count(*) FROM pg_trigger WHERE tgrelid = relation.oid AND NOT tgisinternal
+            AND tgenabled IN ('O', 'A')
+            AND tgname IN ('local_validation_actor', 'local_validation_immutable', 'local_validation_no_truncate')) = 3
+          AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = relation.oid
+            AND tgname = 'local_validation_actor' AND tgenabled IN ('O', 'A')
+            AND tgfoid = to_regprocedure('ledgerops_local_validation_guard()'))
+          AND (SELECT count(*) FROM pg_trigger WHERE tgrelid = relation.oid
+            AND tgname IN ('local_validation_immutable', 'local_validation_no_truncate')
+            AND tgenabled IN ('O', 'A')
+            AND tgfoid = to_regprocedure('ledgerops_company_ledger_audit_immutable()')) = 2
+          AND NOT pg_has_role(current_user, (SELECT proowner FROM pg_proc
+            WHERE oid = to_regprocedure('ledgerops_local_validation_guard()')), 'MEMBER')
+        FROM pg_class relation WHERE relation.oid = to_regclass('ledgerops_local_journal_validations')
+      ), false) AS safe`,
+    )
+    if (!audit.rows[0]?.safe) throw new Error('Local journal-validation audit safeguards are missing.')
   }
 }

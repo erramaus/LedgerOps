@@ -46,7 +46,7 @@ const service: CompanyLedgerApiService = {
     entries: [],
     nextCursor: null,
   })),
-  readJournalAudit: vi.fn<CompanyLedgerApiService['readJournalAudit']>(async () => []),
+  readJournalAudit: vi.fn<CompanyLedgerApiService['readJournalAudit']>(async () => ({ events: [], nextCursor: null })),
 }
 
 function createTestApp(localAccountManagement = false) {
@@ -160,7 +160,7 @@ describe('isolated company ledger API', () => {
     await agent.get('/test-login').expect(204)
     const csrf = { 'X-CSRF-Token': csrfToken }
     await agent.get(`/api/ledger/${companyId}/periods`).expect(200, { periods: [] })
-    await agent.get(`/api/ledger/${companyId}/journal-audit`).expect(200, { events: [] })
+    await agent.get(`/api/ledger/${companyId}/journal-audit`).expect(200, { events: [], nextCursor: null })
     await agent.post(`/api/ledger/${companyId}/journal-drafts`).set(csrf).send(validDraft).expect(201)
     await agent.patch(`/api/ledger/${companyId}/journal-drafts/${entryId}`)
       .set(csrf)
@@ -189,11 +189,38 @@ describe('isolated company ledger API', () => {
     expect(service.readJournalHistory).toHaveBeenCalledWith(expect.anything(), companyId, {
       limit: 1, before: { date: '2025-01-15', id: entryId }, search: 'Travel %',
     })
-
     await agent.get(`/api/ledger/${companyId}/journal-history`).query({ search: 'x'.repeat(201) }).expect(400)
     await agent.get(`/api/ledger/${companyId}/journal-history`).query({ search: 'a\0b' }).expect(400)
     await agent.get(`/api/ledger/${companyId}/journal-history?search=a&search=b`).expect(400)
     expect(service.readJournalHistory).toHaveBeenCalledOnce()
+  })
+
+  it('validates audit cursors and protects recorded validation with CSRF', async () => {
+    const app = createTestApp(true)
+    await request(app).get(`/api/ledger/${companyId}/journal-audit`).expect(401)
+    const agent = request.agent(app)
+    await agent.get('/test-login').expect(204)
+    const timestamp = '2025-01-15T12:34:56.123456Z'
+    await agent.get(`/api/ledger/${companyId}/journal-audit`).query({
+      limit: '7', beforeTimestamp: timestamp, beforeId: entryId, beforeSource: 'validation', search: 'JE-1',
+    }).expect(200)
+    expect(service.readJournalAudit).toHaveBeenCalledWith(expect.anything(), companyId, {
+      limit: 7, before: { timestamp, id: entryId, source: 'validation' }, search: 'JE-1',
+    })
+    for (const query of [
+      { limit: '101' }, { limit: '0' }, { beforeTimestamp: timestamp, beforeId: entryId },
+      { beforeTimestamp: '2025-02-30T12:34:56.123456Z', beforeId: entryId, beforeSource: 'journal' },
+      { beforeTimestamp: '2025-01-15T12:34:56.123Z', beforeId: entryId, beforeSource: 'journal' },
+      { search: 'x'.repeat(201) }, { other: 'x' },
+    ]) await agent.get(`/api/ledger/${companyId}/journal-audit`).query(query).expect(400)
+    await agent.post(`/api/ledger/${companyId}/journal-drafts/${entryId}/validation`).send({}).expect(403)
+    await agent.post(`/api/ledger/${companyId}/journal-drafts/${entryId}/validation`)
+      .set('X-CSRF-Token', csrfToken).send({}).expect(200)
+    expect(service.validateJournalDraft).toHaveBeenCalledWith(expect.anything(), companyId, entryId, true)
+    const disabled = request.agent(createTestApp())
+    await disabled.get('/test-login').expect(204)
+    await disabled.post(`/api/ledger/${companyId}/journal-drafts/${entryId}/validation`)
+      .set('X-CSRF-Token', csrfToken).send({}).expect(404)
   })
 
   it('requires CSRF and a destination period version for journal date edits', async () => {

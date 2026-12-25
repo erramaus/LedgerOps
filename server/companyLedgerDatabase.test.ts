@@ -28,7 +28,7 @@ describe('company ledger database configuration', () => {
       resolve('node_modules/typescript/bin/tsc'), '--project', 'tsconfig.server.json', '--listFilesOnly',
     ], { encoding: 'utf8' }).replaceAll('\\', '/').split(/\r?\n/)
     expect(files.some((file) => file.endsWith('server/index.ts'))).toBe(true)
-    for (const name of ['localAccountingServer', 'localAccountingMigration', 'localJournalMigration']) {
+    for (const name of ['localAccountingServer', 'localAccountingMigration', 'localJournalMigration', 'localJournalAuditMigration']) {
       expect(files.some((file) => file.endsWith(`server/${name}.ts`))).toBe(false)
     }
   })

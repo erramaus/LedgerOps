@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import express, { type Request, type RequestHandler, type Response } from 'express'
 import { isValidIsoDate } from '../shared/period.js'
+import { validJournalAuditCursor } from '../shared/journalAudit.js'
 import { ACCOUNT_CLASSES, type AccountInput } from '../shared/companyAccounts.js'
 import {
   companyLedgerActorFromSession,
@@ -290,6 +291,18 @@ export function createCompanyLedgerApiRouter(
     validateResult(await service.validateJournalDraft(actor, id, journalId), response)
   }))
 
+  if (options.localAccountManagement) {
+    router.post('/:companyId/journal-drafts/:entryId/validation', endpoint(async (request, response, actor) => {
+      const id = companyId(request, response)
+      const journalId = entryId(request, response)
+      if (!id || !journalId) return
+      if (!object(request.body) || Object.keys(request.body).length) {
+        return response.status(400).json({ error: 'Invalid validation request.' })
+      }
+      validateResult(await service.validateJournalDraft(actor, id, journalId, true), response)
+    }))
+  }
+
   router.delete('/:companyId/journal-drafts/:entryId', endpoint(async (request, response, actor) => {
     const id = companyId(request, response)
     const journalId = entryId(request, response)
@@ -339,7 +352,30 @@ export function createCompanyLedgerApiRouter(
 
   router.get('/:companyId/journal-audit', endpoint(async (request, response, actor) => {
     const id = companyId(request, response)
-    if (id) response.json({ events: await service.readJournalAudit(actor, id) })
+    if (!id) return
+    const query = request.query
+    if (Object.keys(query).some((key) => !['limit', 'beforeTimestamp', 'beforeId', 'beforeSource', 'search'].includes(key))) {
+      return response.status(400).json({ error: 'Invalid journal audit query.' })
+    }
+    let limit: number | undefined
+    if (query.limit !== undefined) {
+      if (typeof query.limit !== 'string' || !/^[0-9]{1,3}$/.test(query.limit)
+        || Number(query.limit) < 1 || Number(query.limit) > 100) {
+        return response.status(400).json({ error: 'Invalid journal audit limit.' })
+      }
+      limit = Number(query.limit)
+    }
+    let before
+    if (query.beforeTimestamp !== undefined || query.beforeId !== undefined || query.beforeSource !== undefined) {
+      const cursor = { timestamp: query.beforeTimestamp, id: query.beforeId, source: query.beforeSource }
+      if (!validJournalAuditCursor(cursor)) return response.status(400).json({ error: 'Invalid journal audit cursor.' })
+      before = cursor
+    }
+    const search = query.search
+    if (search !== undefined && (typeof search !== 'string' || search.length > 200 || search.includes('\0'))) {
+      return response.status(400).json({ error: 'Invalid journal audit search.' })
+    }
+    response.json(await service.readJournalAudit(actor, id, { limit, before, search }))
   }))
 
   return router

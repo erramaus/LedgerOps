@@ -1,6 +1,7 @@
 import { apiFetch } from './apiClient'
 import { WorkspaceError, type AccountingWorkspaceProvider, type HistoryCursor, type HistoryPage, type WorkspaceData, type WorkspaceErrorCode, type WorkspacePeriod } from './accountingWorkspaceProvider'
 import type { CompanyJournalEntry, CompanyLedgerAccount } from '../../shared/companyLedger'
+import { validJournalAuditCursor } from '../../shared/journalAudit'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -101,19 +102,30 @@ export function createAccountingWorkspaceApiProvider(): AccountingWorkspaceProvi
         && version(item.resultingVersion) && string(item.createdAt))) throw malformed()
       return result.events
     },
-    async audit(companyId) {
-      const result = await request(`${path(companyId)}/journal-audit`)
+    async audit(companyId, before, search) {
+      const query = new URLSearchParams({ limit: '50' })
+      if (before) {
+        query.set('beforeTimestamp', before.timestamp)
+        query.set('beforeId', before.id)
+        query.set('beforeSource', before.source)
+      }
+      if (search?.trim()) query.set('search', search.trim())
+      const result = await request(`${path(companyId)}/journal-audit?${query}`)
       if (!object(result) || !Array.isArray(result.events) || !result.events.every((item: unknown) =>
         object(item) && string(item.id) && uuid.test(item.id) && string(item.recordId) && uuid.test(item.recordId)
         && string(item.actorId) && uuid.test(item.actorId) && string(item.action)
+        && (item.actorName === undefined || item.actorName === null || (string(item.actorName) && item.actorName.trim().length > 0 && item.actorName.length <= 200))
+        && (item.source === 'journal' || item.source === 'validation')
+        && object(item.details)
         && (item.memo === null || string(item.memo)) && (item.reason === null || string(item.reason))
         && (item.date === undefined || item.date === null || string(item.date))
         && (item.previousDate === undefined || item.previousDate === null || string(item.previousDate))
         && (item.reference === undefined || item.reference === null || string(item.reference))
         && (item.previousReference === undefined || item.previousReference === null || string(item.previousReference))
         && (item.previousVersion === null || version(item.previousVersion))
-        && version(item.resultingVersion) && string(item.createdAt))) throw malformed()
-      return result.events
+        && version(item.resultingVersion) && string(item.createdAt))
+        || !(result.nextCursor === null || validJournalAuditCursor(result.nextCursor))) throw malformed()
+      return { events: result.events, nextCursor: result.nextCursor }
     },
     async create(companyId, input) {
       const result = await request(`${path(companyId)}/journal-drafts`, json('POST', input))
@@ -128,7 +140,7 @@ export function createAccountingWorkspaceApiProvider(): AccountingWorkspaceProvi
     },
     async validate(companyId, entryId) {
       if (!uuid.test(entryId)) throw new WorkspaceError('INVALID', 'Invalid journal ID.')
-      const result = await request(`${path(companyId)}/journal-drafts/${entryId}/validation`)
+      const result = await request(`${path(companyId)}/journal-drafts/${entryId}/validation`, json('POST', {}))
       if (!object(result) || result.valid !== true || !version(result.version)) throw malformed()
       return { valid: true, version: result.version }
     },
