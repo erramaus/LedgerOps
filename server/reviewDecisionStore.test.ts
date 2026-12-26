@@ -128,7 +128,7 @@ describe.skipIf(!database.ok)('PostgreSQL review decision store', () => {
     expect(await restarted.list('demo', DEMO_CLIENT_ID)).toHaveLength(3)
     expect(await restarted.list('demo', ADDITIONAL_DEMO_CLIENT_IDS[0])).toHaveLength(1)
     expect(await restarted.list('quickbooks')).toHaveLength(1)
-    expect(await session.admin.query(`SELECT count(*)::int AS count FROM review_decisions`)).resolves.toMatchObject({ rows: [{ count: 5 }] })
+    await expect(session.admin.query(`SELECT count(*)::int AS count FROM review_decisions`)).resolves.toMatchObject({ rows: [{ count: 5 }] })
     await expect(session.admin.query(`UPDATE review_decisions SET status = 'reopened' WHERE id = $1`, [decision().id])).rejects.toThrow(/append-only/)
     await expect(session.admin.query(`DELETE FROM review_decisions WHERE id = $1`, [decision().id])).rejects.toThrow(/append-only/)
     await expect(session.admin.query('TRUNCATE review_decisions')).rejects.toThrow(/append-only/)

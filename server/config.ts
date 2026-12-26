@@ -13,6 +13,7 @@ export type AppConfig = {
   allowedEmails: Set<string>
   sessionSecret?: string
   webRoot: string
+  productionDemoDataApproved?: boolean
   /** Local-development-only authentication bypass for demo routes; see devBypassRefusal. Never true in production. */
   devBypassAuth?: boolean
 }
@@ -30,6 +31,7 @@ export type LoadedConfig = {
 }
 
 const DEPLOYMENT_MARKERS = ['RENDER', 'RENDER_SERVICE_ID', 'RENDER_EXTERNAL_URL', 'GITHUB_ACTIONS', 'GITHUB_PAGES', 'CI']
+const RENDER_MARKERS = ['RENDER', 'RENDER_SERVICE_ID', 'RENDER_EXTERNAL_URL']
 
 /**
  * The bypass needs an explicit opt-in AND positive proof of local development; anything ambiguous refuses it.
@@ -66,8 +68,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): LoadedConfig {
     missing.push('FRONTEND_URL (must be a valid URL)')
   }
 
-  // https implies a deployed environment, so never fall back to development behaviour there.
-  const production = env.NODE_ENV === 'production' || appOrigin.startsWith('https://')
+  // Render markers and https origins must never fall back to development behavior.
+  const production = env.NODE_ENV === 'production'
+    || appOrigin.startsWith('https://')
+    || RENDER_MARKERS.some((name) => present(env[name]))
   if (production && !appOrigin.startsWith('https://')) missing.push('FRONTEND_URL (must be https in production)')
 
   const sessionSecret = env.SESSION_SECRET?.trim()
@@ -98,6 +102,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): LoadedConfig {
       allowedEmails,
       sessionSecret,
       webRoot: path.resolve(process.cwd(), 'dist-render'),
+            productionDemoDataApproved: env.LEDGEROPS_PRODUCTION_DEMO_DATA_APPROVED === 'true',
             devBypassAuth: requested && refusal === undefined,
           },
     oidc: oidcNames.every((name) => present(env[name]))

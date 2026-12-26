@@ -280,7 +280,8 @@ export function createApp(dependencies: AppDependencies) {
   app.use('/api/demo-payments', requireDemoAuth, requireCsrf, createDemoPaymentRouter({ store: demoPaymentStore, reconciliations: reconciliationStore, monthEnd: monthEndStore, now }))
   app.use('/api/demo-workpapers', requireDemoAuth, requireCsrf, createDemoWorkpaperRouter({ store: demoWorkpaperStore, now }))
   const demoResetRepository = dependencies.demoResetRepository ?? new MemoryDemoResetRepository({ entries: demoEntryStore, journals: demoJournalStore, payments: demoPaymentStore, workpapers: demoWorkpaperStore, reconciliations: reconciliationStore, monthEnd: monthEndStore })
-  app.use('/api/demo-reset', requireDemoAuth, requireCsrf, createDemoResetRouter(demoResetRepository))
+  const demoResetEnabled = !config.production || config.productionDemoDataApproved === true
+  app.use('/api/demo-reset', requireDemoAuth, requireCsrf, createDemoResetRouter(demoResetRepository, demoResetEnabled))
   const reviewDecisionStore = dependencies.reviewDecisionStore ?? new MemoryReviewDecisionStore()
   app.use('/api/review-decisions/demo', requireDemoAuth, requireCsrf, createReviewDecisionRouter({ source: 'demo', store: reviewDecisionStore, now }))
   app.use('/api/review-decisions/quickbooks', requireAuth, requireCsrf, createReviewDecisionRouter({ source: 'quickbooks', store: reviewDecisionStore, now }))
