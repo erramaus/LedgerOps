@@ -283,8 +283,13 @@ describe.skipIf(!decision.ok)('PostgreSQL versioned migrations', () => {
 
     expect(await runMigrations(pool)).toEqual([10, 11, 12])
     const postingConstraint = (await pool.query(
-      `SELECT convalidated, pg_get_constraintdef(oid) AS definition
-       FROM pg_constraint WHERE conname = 'company_journal_posting_disabled'`,
+      `SELECT constraint_record.convalidated,
+              pg_get_constraintdef(constraint_record.oid) AS definition
+       FROM pg_constraint constraint_record
+       JOIN pg_class table_relation ON table_relation.oid = constraint_record.conrelid
+       JOIN pg_namespace table_schema ON table_schema.oid = table_relation.relnamespace
+       WHERE constraint_record.conname = 'company_journal_posting_disabled'
+         AND table_schema.nspname = current_schema()`,
     )).rows[0]
     expect(postingConstraint.convalidated).toBe(true)
     expect(postingConstraint.definition).toContain("status <> 'posted'")

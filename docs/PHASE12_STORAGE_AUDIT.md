@@ -569,9 +569,31 @@ Step 4 local verification used a disposable embedded PostgreSQL 18 instance outs
 - The GitHub Actions workflow verifies PostgreSQL 18 behavior in an isolated CI service; it does not prove Render database version, privileges, backups or current table/index definitions.
 - No live database or Render settings were inspected. Existing production adoption must be scheduled and reviewed explicitly, after confirming the deployed database's actual schema and taking a backup.
 - Production startup now fails closed if version 001 has not been explicitly applied. A production release therefore needs a reviewed migration step before the new server starts; the existing deployment workflow is not modified to run it.
-- The migration role needs permission to create the tracking table, store tables and indexes. Runtime stores need ordinary read/write privileges. Separating migration and runtime DB roles remains future hardening.
+- The migration role needs permission to create the tracking table, store tables and indexes. Migration 012 does not create a runtime role or grant its privileges; a separate non-owner runtime role must be provisioned explicitly.
 - The old store DDL has been removed. Any tool/test constructing a PostgreSQL store directly must run migrations first. Memory stores are unaffected.
 - The `user_sessions` table is outside this migration set. Automation data, requests and documents also remain outside it, as described in sections A and B. Review decisions are covered by migration 002 (section J).
+
+### I.8 Restricted company-ledger runtime role
+
+Migration 012 revokes `PUBLIC` execution on its context and scope functions but does not grant privileges to an application role. A separately provisioned runtime role needs `USAGE` on the migration schema and `EXECUTE` on `ledgerops_company_scope_allowed(uuid,uuid,boolean)`. Grant `EXECUTE` on `ledgerops_context_key_configured()` only if the runtime performs that health check. The scope function calls `ledgerops_company_context_claims()` under its `SECURITY DEFINER` owner, so the application role does not need direct execution permission on the claims function.
+
+The PostgreSQL security integration test provisions a disposable login with `NOSUPERUSER`, `NOBYPASSRLS`, no role memberships, and no ownership of migration objects. Its tested grants are:
+
+- `USAGE` on the migration schema and `EXECUTE` on the scope function; configuration-check execution is needed only if the runtime calls that health check.
+- `SELECT` on authorization and company-ledger tables, `UPDATE` on accounts and journal entries, and `INSERT` on ledger audit rows for the tested workflows.
+- Column-level `UPDATE (status)` on accounting periods. Journal guards execute `SELECT ... FOR UPDATE` on a period, for which PostgreSQL requires `UPDATE` on at least one column even though the guard does not change the period. Tests verify this column grant permits the row lock, while table-level `UPDATE` and updates to other period columns remain denied. This is the minimum additional privilege for journal writes. If reviewed runtime code performs period transitions, grant only the additional columns its SQL needs and test those transitions.
+
+These are the grants exercised by this integration suite, not a complete production grant template. Before deployment, enumerate the actual runtime SQL and grant only the required table/column operations. The test role has no authorization-table writes, DDL, posting-constraint administration, direct access to the context-key table, or execution access to the claims function.
+
+#### Context-key provisioning
+
+Generate at least 32 bytes with a cryptographically secure random generator. Provision the key through the approved secrets-management and database-administration process; store the verification key as `bytea` in `ledgerops_context_keys`. Do not put it in source control, migration SQL, logs, or ordinary application database credentials. The runtime database role must not receive direct access to this table; the security-definer functions perform verification, and `ledgerops_context_key_configured()` can report presence without exposing the key. The test uses only a random key inside its disposable schema. No production context key was read or provisioned.
+
+#### Deployment verification
+
+Before a production release, an authorized operator must verify that the runtime role is not a superuser, has no `BYPASSRLS`, does not own protected tables/functions, and has no inherited role that bypasses these restrictions. Confirm RLS is enabled and forced on all seven company-ledger tables, verify the minimum runtime grants against actual application SQL, and confirm the context-key health check succeeds without granting key-table access. Run the cross-company, missing/invalid-context, revoked-membership, authorized-write, and posting-lockout tests using restricted credentials against a disposable or explicitly approved target before enabling the runtime. CI and this local disposable-database suite do not establish production database configuration.
+
+Migration 012 does not create a runtime role, provision a production context key, or grant production privileges. No production credentials, database, roles, or deployment were inspected or changed.
 
 ---
 

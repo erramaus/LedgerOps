@@ -66,7 +66,7 @@ jobs:
       - name: Run required PostgreSQL storage tests
         env:
           POSTGRES_TEST_REPORT: ${{ runner.temp }}/ledgerops-postgres-storage.json
-        run: npx vitest run server/storageContract.test.ts server/migrations.test.ts server/reviewDecisionStore.test.ts server/reviewDecisions.test.ts --reporter=json --outputFile "$POSTGRES_TEST_REPORT"
+        run: npx vitest run server/storageContract.test.ts server/migrations.test.ts server/companyLedgerSecurity.test.ts server/reviewDecisionStore.test.ts server/reviewDecisions.test.ts --reporter=json --outputFile "$POSTGRES_TEST_REPORT"
 
       - name: Reject skipped or missing PostgreSQL coverage
         env:

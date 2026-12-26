@@ -96,4 +96,19 @@ for (const title of migrationTests) {
   }
 }
 
-console.log(`Verified ${report.numPassedTests} PostgreSQL storage, migration, and review-decision tests passed with no skips.`)
+const companyLedgerSecurityTests = [
+  'uses a non-owner runtime role with explicit grants and a disposable context key',
+  'isolates company reads and writes, fails closed without valid context, and honors revocation',
+  'allows authorized draft edits and rejects direct SQL posting',
+]
+for (const title of companyLedgerSecurityTests) {
+  if (!assertions.some((test) =>
+    test.status === 'passed'
+    && test.ancestorTitles?.includes('PostgreSQL company ledger RLS security')
+    && test.title === title)) {
+    console.error(`Required PostgreSQL company-ledger security test did not pass: ${title}.`)
+    process.exit(1)
+  }
+}
+
+console.log(`Verified ${report.numPassedTests} PostgreSQL storage, migration, review-decision, and company-ledger security tests passed with no skips.`)
