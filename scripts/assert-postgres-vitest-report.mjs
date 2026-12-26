@@ -111,4 +111,12 @@ for (const title of companyLedgerSecurityTests) {
   }
 }
 
-console.log(`Verified ${report.numPassedTests} PostgreSQL storage, migration, review-decision, and company-ledger security tests passed with no skips.`)
+if (!assertions.some((test) =>
+  test.status === 'passed'
+  && test.ancestorTitles?.includes('PostgreSQL restricted application runtime')
+  && test.title === 'starts in production with the restricted role and no unapproved demo seed')) {
+  console.error('The restricted application-runtime startup and permission test did not pass.')
+  process.exit(1)
+}
+
+console.log(`Verified ${report.numPassedTests} PostgreSQL storage, migration, review-decision, runtime-permission, and company-ledger security tests passed with no skips.`)

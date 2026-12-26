@@ -7,13 +7,17 @@ Audit date: 2026-11-04, against commit `d61039a` (branch `main`).
 >
 > **Step 4 update (2026-11-09):** versioned migrations were added for the six stores. Section A is the original Step 1 inventory; section I records the current migration architecture, adoption checks and test results. PostgreSQL was tested only against a disposable local database.
 >
-> **Step 5 update (2026-11-09):** Bookkeeping Review decisions now use an authenticated server API and append-only PostgreSQL storage in migration 002. Section A row 14 and section J describe the current design, transition handling, tests and authorization limitations. Step 5A PostgreSQL verification remains blocked (section J.4); Step 5B Playwright stabilization and verification are recorded in section J.6.
+> **Step 5 update (2026-11-09):** Bookkeeping Review decisions now use an authenticated server API and append-only PostgreSQL storage in migration 002. Section A row 14 and section J describe the current design, transition handling, tests and authorization limitations. The original Step 5A local PostgreSQL run was blocked (section J.4); its status was later superseded by the successful base-commit CI runs below. Step 5B Playwright stabilization and verification are recorded in section J.6.
+
+> **Current CI status (2026-12-26):** commit `5ce799a66cbed889cecba0f35773a6e2c566b329` passed both the [push workflow](https://github.com/erramaus/LedgerOps/actions/runs/51896448627) and [PR workflow](https://github.com/erramaus/LedgerOps/actions/runs/51896452901). Those runs verified 112 PostgreSQL tests with zero skips, including migration checks, restricted-role company-ledger RLS, and posting lockout. They validate that commit only, not the uncommitted startup/runtime-permission changes described in section I.9.
+>
+> **Runtime hardening (locally verified 2026-12-26):** production startup requires a pre-provisioned session table and keeps demo scenario seeding/reset disabled unless `LEDGEROPS_PRODUCTION_DEMO_DATA_APPROVED=true`. The full suite passed 1,038 tests; the required PostgreSQL report gate verified 113 PostgreSQL tests with zero skips; TypeScript and production builds passed. The successful GitHub Actions runs above still validate only the base commit. No production, Render, or Layerbase system was accessed.
 
 How to read this document:
 
 - **Verified** means I read the code that does it (file named). It does not mean it was run against a live database.
 - **Assumed** means inferred or not checkable from the repository.
-- PostgreSQL store durability was tested against disposable local databases for earlier steps. No production database or Render setup has been accessed; Step 5 PostgreSQL integration coverage still needs to run against the test database or CI service.
+- PostgreSQL integration tests run against isolated disposable schemas. The Step 5A blocked status below is historical; the base commit has since passed the linked CI runs. Current uncommitted changes still require local verification. No production database or Render setup has been accessed.
 
 ---
 
@@ -28,14 +32,14 @@ Legend: Refresh = survives a browser page refresh; Restart = survives a server r
 | # | Data | Stored where | Refresh | Restart (no DB) | Restart (with DB) | Device | Scoped | Server-validated | Versioned | Code |
 |---|------|--------------|---------|-----------------|-------------------|--------|--------|------------------|-----------|------|
 | 1 | Demo company books (ledger, invoices, bills, statements, base transactions) | Source code fixtures, generated at build and load time | Yes | Yes | Yes | Yes (same build) | Yes | n/a | n/a | `shared/demoBooks.ts`, `shared/demoCompanyBooks.ts`, `src/services/demoDataService.ts`, `src/services/demoCompanyData.ts` |
-| 2 | Manual demo transactions ("entries") | Server store: memory, or Postgres `demo_entries` (JSONB) | Yes | **No** | Yes (unverified) | Yes | Yes (`client_id`) | Yes: period-closed check, known-company check, account checks | Yes (`version`) | `server/demoEntries.ts`, `server/demoEntryStore.ts`, `src/services/demoEntryService.ts` |
-| 3 | Demo journal entries | Memory or `demo_journals` | Yes | **No** | Yes (unverified) | Yes | Yes | Yes (balanced entries, closed-period check) | Yes | `server/demoJournals.ts`, `server/demoJournalStore.ts`, `src/services/demoJournalService.ts` |
-| 4 | Customer and vendor payment records | Memory or `demo_payment_books` | Yes | **No** | Yes (unverified) | Yes | Yes | Yes (closed-period check, reversal rules) | Yes | `server/demoPayments.ts`, `server/demoPaymentStore.ts`, `src/services/demoPaymentService.ts` |
-| 5 | Workpapers (demo) | Memory or `demo_workpapers` | Yes | **No** | Yes (unverified) | Yes | Yes | Yes | Yes | `server/demoWorkpapers.ts`, `server/demoWorkpaperStore.ts`, `src/services/demoWorkpaperService.ts` |
-| 6 | Reconciliations (demo and QuickBooks source) | Memory or `reconciliation_records` (statement lines, matches and transactions inside JSONB) | Yes | **No**, but seed records are re-created at startup | Yes (unverified) | Yes | Yes (`source` + `client_id` + account + period) | Yes: completion re-computed on the server; QuickBooks completion re-reads QuickBooks | Yes | `server/reconciliations.ts`, `server/reconciliationStore.ts`, `server/reconciliationData.ts`, `shared/reconciliation.ts` |
-| 7 | Month End sign-offs, closing and reopening history | Memory or `month_end_records` | Yes | **No**, seed records re-created | Yes (unverified) | Yes | Yes (`source` + `client_id` + period) | Yes: close re-validates checklist; closed months reject changes | Yes | `server/monthEnd.ts`, `server/monthEndStore.ts`, `shared/monthEnd.ts` |
-| 8 | Demo seed scenario records | Re-inserted at every server start if missing, never overwritten | n/a | Yes (regenerated) | Yes | Yes | Yes | n/a | n/a | `server/demoSeed.ts`, `shared/demoMonthEnd.ts` |
-| 9 | Demo reset | Server deletes the chosen clients' rows in all six stores, then re-seeds; Postgres variant uses a transaction (`BEGIN`/`COMMIT`/`ROLLBACK`) | n/a | n/a | n/a | n/a | Yes (validated client ids, no duplicates) | Yes | n/a | `server/demoReset.ts`, `src/services/demoResetService.ts` |
+| 2 | Manual demo transactions ("entries") | Server store: memory, or Postgres `demo_entries` (JSONB) | Yes | **No** | Yes (tested against disposable PostgreSQL; production grants unverified) | Yes | Yes (`client_id`) | Yes: period-closed check, known-company check, account checks | Yes (`version`) | `server/demoEntries.ts`, `server/demoEntryStore.ts`, `src/services/demoEntryService.ts` |
+| 3 | Demo journal entries | Memory or `demo_journals` | Yes | **No** | Yes (tested against disposable PostgreSQL; production grants unverified) | Yes | Yes | Yes (balanced entries, closed-period check) | Yes | `server/demoJournals.ts`, `server/demoJournalStore.ts`, `src/services/demoJournalService.ts` |
+| 4 | Customer and vendor payment records | Memory or `demo_payment_books` | Yes | **No** | Yes (tested against disposable PostgreSQL; production grants unverified) | Yes | Yes | Yes (closed-period check, reversal rules) | Yes | `server/demoPayments.ts`, `server/demoPaymentStore.ts`, `src/services/demoPaymentService.ts` |
+| 5 | Workpapers (demo) | Memory or `demo_workpapers` | Yes | **No** | Yes (tested against disposable PostgreSQL; production grants unverified) | Yes | Yes | Yes | Yes | `server/demoWorkpapers.ts`, `server/demoWorkpaperStore.ts`, `src/services/demoWorkpaperService.ts` |
+| 6 | Reconciliations (demo and QuickBooks source) | Memory or `reconciliation_records` (statement lines, matches and transactions inside JSONB) | Yes | **No**, seed records return only in non-production or after explicit approval | Yes (tested against disposable PostgreSQL; production grants unverified) | Yes | Yes (`source` + `client_id` + account + period) | Yes: completion re-computed on the server; QuickBooks completion re-reads QuickBooks | Yes | `server/reconciliations.ts`, `server/reconciliationStore.ts`, `server/reconciliationData.ts`, `shared/reconciliation.ts` |
+| 7 | Month End sign-offs, closing and reopening history | Memory or `month_end_records` | Yes | **No**, seed records return only in non-production or after explicit approval | Yes (tested against disposable PostgreSQL; production grants unverified) | Yes | Yes (`source` + `client_id` + period) | Yes: close re-validates checklist; closed months reject changes | Yes | `server/monthEnd.ts`, `server/monthEndStore.ts`, `shared/monthEnd.ts` |
+| 8 | Demo seed scenario records | Inserted at startup only in non-production, or in production with explicit operator approval; never overwritten | n/a | Yes (regenerated) | Yes only when approved | Yes | Yes | n/a | n/a | `server/demoSeed.ts`, `server/index.ts`, `shared/demoMonthEnd.ts` |
+| 9 | Demo reset | Server deletes the chosen clients' rows in all six stores, then re-seeds; Postgres variant uses a transaction. Production reset requires explicit approval. | n/a | n/a | n/a | n/a | Yes (validated client ids, no duplicates) | Yes | n/a | `server/demoReset.ts`, `src/services/demoResetService.ts` |
 | 10 | Client requests (Client Requests tab) and their messages | **Browser memory only** (React `useState`) | **No** | No | No | No | Field `clientId` exists but nothing enforces it | **No server route exists** | No | `src/App.tsx` (`requests`, `setRequests`) |
 | 11 | Document metadata (Recent Documents) | Browser memory only | **No** | No | No | No | Field only | No server route | No | `src/App.tsx` (`documents`) |
 | 12 | Client portal audit events ("Demo Activity History") | Browser memory only, capped at 200 | **No** | No | No | No | Field only | No | No | `src/App.tsx` (`portalAudit`) |
@@ -47,7 +51,7 @@ Legend: Refresh = survives a browser page refresh; Restart = survives a server r
 | 18 | Audit Log (Settings, transaction-update attempts) | Browser memory only | **No** | No | No | No | Partially | No | No | `src/App.tsx` (`auditLog`) |
 | 19 | Selected client, period, view, filters | Browser memory only | No | n/a | n/a | No | n/a | n/a | n/a | `src/App.tsx` |
 | 20 | Cross-tab reset signal | `localStorage` key `ledgerops-demo-reset` (list of client ids) | n/a | n/a | n/a | No | Yes | n/a | n/a | `src/App.tsx` |
-| 21 | Sign-in sessions | Postgres `user_sessions` (created by `connect-pg-simple`), or in-memory store when `DATABASE_URL` is unset | Yes (cookie) | **No** without DB | Yes (unverified) | n/a | n/a | Yes | n/a | `server/sessionStore.ts`, `server/app.ts` |
+| 21 | Sign-in sessions | Pre-provisioned Postgres `user_sessions` in production; `connect-pg-simple` may create it outside production; in-memory store when `DATABASE_URL` is unset | Yes (cookie) | **No** without DB | Yes (requires table and DML grants) | n/a | n/a | Yes | n/a | `server/sessionStore.ts`, `server/runtimeDatabase.ts`, `server/app.ts` |
 | 22 | OIDC login transaction (PKCE state), QuickBooks OAuth `state` | Inside the session | n/a | follows session | follows session | n/a | n/a | Yes (single use, TTL) | n/a | `server/app.ts` |
 | 23 | **QuickBooks access and refresh tokens** | **One module-level variable in server memory** (`let tokens`), shared by the whole server process | n/a | **No, always lost** (even with a DB) | **No** | n/a | **No: one global connection, not per user** | Yes (Sandbox-only enforced) | n/a | `server/quickbooks.ts` |
 | 24 | QuickBooks company data | Not stored by LedgerOps; fetched live from the Sandbox each time | re-fetched | re-fetched | re-fetched | re-fetched | one Sandbox company | Read-only except guarded line-category update | SyncToken | `server/quickbooks.ts`, `src/services/quickBooksService.ts` |
@@ -56,9 +60,9 @@ Legend: Refresh = survives a browser page refresh; Restart = survives a server r
 
 ### A.2 Verified facts behind the table
 
-1. **Six server stores already have a Postgres implementation**, each behind an interface with a memory twin (`Memory*Store` / `Postgres*Store`). `server/index.ts` picks Postgres only when `DATABASE_URL` is set. Each store creates its own table lazily with `CREATE TABLE IF NOT EXISTS`. Verified in `server/index.ts` and the `server/*Store.ts` files.
+1. **Six server stores already have a Postgres implementation**, each behind an interface with a memory twin (`Memory*Store` / `Postgres*Store`). `server/index.ts` picks Postgres only when `DATABASE_URL` is set. Migrations 001–012 provision their tables; stores do not create schema at runtime.
 2. **Tables are one-row-per-record with a `data jsonb` blob**, plus a few indexed columns (`id`, `client_id`, `version`, `status`, timestamps). Optimistic concurrency is `UPDATE ... WHERE id = $1 AND version = $n`, and inserts use `ON CONFLICT DO NOTHING` (for example `demoEntryStore.ts`). Verified by reading.
-3. **No automated test runs any `Postgres*Store`.** A search of `server/*.test.ts` found no reference to a Postgres store class. The only `DATABASE_URL` matches in tests are configuration checks and the string "Temporary local development records" shown to the user. All route tests and Playwright runs use the memory stores. **Durability against a real database is therefore unverified.**
+3. **PostgreSQL stores are exercised against disposable databases.** Shared storage-contract tests cover store persistence and concurrency; the restricted runtime test additionally exercises all six stores, session CRUD, review-decision append, startup readiness, and reset with a non-owner application role. This verifies repository behavior, not the live production database's configuration.
 4. **At the time of this original Step 1 audit**, no migration system existed: schema was created on first use inside each store, and `demoReset.ts` repeated table creation. This was replaced in Phase 12 Step 4; see section I.
 5. **The frontend never writes bookkeeping data to the server for requests, documents, portal audit, demo transaction edits, or the Audit Log.** These live in `useState` in `src/App.tsx`. A page refresh resets them (the app re-seeds them from fixtures). This matches the Phase 10 and 11 finding that the Demo Activity History and Audit Log are temporary.
 6. **Automation rules and their audit events use `localStorage`** and survive only in the same browser. Clearing site data deletes them. Review decisions previously used a browser key; Step 5 replaced it as the authority with authenticated server storage (section J). The old browser value is retained only for explicit untrusted export and is not imported.
@@ -72,7 +76,7 @@ Legend: Refresh = survives a browser page refresh; Restart = survives a server r
 
 - The Render production database exists and `DATABASE_URL` is set there. Nothing in the repository proves it, and I did not connect to any database.
 - JSONB documents written by the current stores are small enough that row size is not a concern. Not measured.
-- `connect-pg-simple` creates `user_sessions` correctly on the Render Postgres version in use.
+- The production `user_sessions` table is provisioned with the compatible schema and runtime grants. Render's current database was not inspected.
 - Production traffic is one firm with a handful of users. Nothing in the code states this.
 
 ---
@@ -85,7 +89,7 @@ Ranked. Severity is my judgment, not a scored model.
 
 | ID | Risk | Evidence | Severity |
 |----|------|----------|----------|
-| R1 | **Postgres persistence has never been tested.** Schemas, concurrency updates and reset transactions run only against memory fakes in tests. A typo in SQL would only appear in production. | No test references a `Postgres*Store` | High |
+| R1 | **Resolved for repository behavior, not production configuration.** Postgres stores, migrations, reset transactions and restricted-role access have CI integration coverage; this does not verify the Render database itself. | Sections H, I and current CI status above | Production setup remains unverified |
 | R2 | **Client requests, documents, portal audit, demo transaction edits and the Audit Log are lost on every refresh.** Bookkeepers can lose categorizations and client communications they believe are saved. | `useState` only in `src/App.tsx` | High (for any real use) |
 | R3 | **Automation rules and automation audit remain only in one browser's `localStorage`.** Review decisions have been moved to the server; old browser decisions are not automatically imported and must be exported and reviewed explicitly. | `automationStore.ts`, section J | High |
 | R4 | **Without `DATABASE_URL` all server-side records vanish on restart**, including manual entries, payments, journals, reconciliations and month-end sign-offs. The UI labels this as temporary (verified in Phase 10), but the failure mode is easy to hit locally. | `MemoryXStore` classes, `server/index.ts` | Medium (disclosed) |
@@ -95,7 +99,7 @@ Ranked. Severity is my judgment, not a scored model.
 | R8 | **JSONB-only records have no relational integrity.** Nothing prevents a payment referencing a missing invoice, or a reconciliation referencing a missing account, beyond application code. | Store schemas | Medium |
 | R9 | **Reset deletes by client id across six tables.** Postgres reset is transactional, but the memory reset snapshots and restores (verified in `demoReset.ts`). A real-database failure path is untested. | `demoReset.ts` | Medium |
 
-### Security risks (reported only; none changed)
+### Security risks (current status; some mitigated)
 
 | ID | Risk | Evidence | Severity |
 |----|------|----------|----------|
@@ -105,7 +109,7 @@ Ranked. Severity is my judgment, not a scored model.
 | S4 | **QuickBooks tokens are global and in memory.** One shared connection for all signed-in users; no per-user or per-firm separation. If persisted later, they must be encrypted at rest. Refresh-token handling beyond expiry is not implemented (expired access token ends the connection until reconnect). | `server/quickbooks.ts` | Medium |
 | S5 | **Audit history is mutable.** History lives as an array inside each JSON record. Anyone with database access, or any code path that rewrites the record, can alter it. No hash chaining, no append-only table. | `monthEnd.ts`, `reconciliations.ts` | Medium |
 | S6 | **Audit coverage is incomplete.** Server audit exists only inside records (entries, payments, reconciliations, month end). Sign-in, QuickBooks connection, reset, and review decisions have no server-side durable audit. The browser Audit Log is not an audit trail. | A.1 rows 14, 18 | Medium |
-| S7 | **Session store table is auto-created by the library** with whatever privileges `DATABASE_URL` has. The app uses one connection string for sessions, bookkeeping data and DDL, so it needs full schema rights. | `server/sessionStore.ts`, stores | Medium |
+| S7 | **Production session storage depends on external provisioning.** Startup checks the table read-only and fails closed; the runtime role needs session DML but no schema-creation privilege. Non-production retains the library's table creation behavior. | `server/sessionStore.ts`, `server/runtimeDatabase.ts` | Medium until production grants are verified |
 | S8 | **Several `pg.Pool` instances.** Each store creates its own pool from the same URL, so connection count scales with the number of stores. Risk of exhausting a small Render plan. | Each `Postgres*Store` constructor | Low to Medium |
 | S9 | **Request body limits and rate limiting.** `express.json()` is used with default limits and no rate limiter was found. Not tested. | `server/app.ts` | Low to Medium |
 | S10 | **Cross-origin configuration was not reviewed in detail.** `server/app.ts` uses CORS; the allowed origins and the GitHub Pages deployment were not verified in this audit. Cookies rely on SameSite and CSRF tokens. | `server/app.ts` | Unknown |
@@ -554,7 +558,7 @@ Migration 001 is adoptive for compatible existing tables, but the explicit produ
 
 The Step 3 CI workflow runs both `server/storageContract.test.ts` and `server/migrations.test.ts` against its disposable PostgreSQL 18 service. The report checker rejects skipped tests and verifies the required storage and migration cases. The same test-database safety checks and isolated schema from section H remain in force.
 
-Step 4 local verification used a disposable embedded PostgreSQL 18 instance outside the repository. Results: all 57 PostgreSQL storage and migration tests passed, with no skips. The full unit suite, browser suite, TypeScript checks and production build are reported in the Phase 12 Step 4 completion response. No GitHub Actions run has occurred from this local change.
+At the time of Step 4 local verification, a disposable embedded PostgreSQL 18 instance outside the repository passed all 57 PostgreSQL storage and migration tests, with no skips. The full unit suite, browser suite, TypeScript checks and production build are reported in the Phase 12 Step 4 completion response. No GitHub Actions run had occurred for that local change at that time.
 
 ### I.6 Rollback and recovery
 
@@ -595,6 +599,26 @@ Before a production release, an authorized operator must verify that the runtime
 
 Migration 012 does not create a runtime role, provision a production context key, or grant production privileges. No production credentials, database, roles, or deployment were inspected or changed.
 
+### I.9 Restricted application runtime role and production startup
+
+Production startup is read-only: it checks migrations 001–012 and verifies that `user_sessions` has the columns the session store uses before listening. Render deployment markers, as well as `NODE_ENV=production` and HTTPS application origins, select production behavior. It does not run migrations or create tables. The production session store sets `createTableIfMissing: false`; local development retains the library's existing create-if-missing behavior. A missing table or missing required column fails startup rather than attempting DDL.
+
+The minimum grants exercised for ordinary application runtime paths are:
+
+- `USAGE` on the application schema, but **no `CREATE`**.
+- `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on `demo_entries`, `demo_journals`, `demo_payment_books`, `demo_workpapers`, `reconciliation_records`, and `month_end_records`. These cover the six stores and transactional demo reset, including restoring its reconciliation and month-end fixtures.
+- `SELECT` and `INSERT` on `review_decisions`; the database trigger still rejects mutations, and the runtime role receives no `UPDATE` or `DELETE`.
+- `SELECT` on `ledgerops_schema_migrations` so the startup checksum/readiness check can run; no migration DDL or tracking-table writes.
+- `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the pre-provisioned `user_sessions` table. Provision `sid varchar PRIMARY KEY`, `sess json NOT NULL`, `expire timestamp(6) NOT NULL`, and an index on `expire` using a migration/admin identity. The application role must not own this table.
+
+The disposable PostgreSQL runtime test provisions a `NOSUPERUSER`, `NOBYPASSRLS`, non-owner role with no memberships and exactly the grants above. It exercises startup against migrations 001–012, session CRUD without DDL, each PostgreSQL bookkeeping store's insert/read/update/delete paths, append-only review decisions, and demo reset. No sequence privileges are needed for these UUID-keyed tables. The test also verifies the role cannot create schema objects or mutate migration/review history.
+
+Demo scenario seed records and the demo-reset endpoint are disabled in production unless the operator explicitly sets `LEDGEROPS_PRODUCTION_DEMO_DATA_APPROVED=true`. This flag is not set by the application. Ordinary authenticated user-created demo bookkeeping records remain an explicit application operation and are separate from automatic fixture seeding.
+
+**Company-ledger integration is still missing.** The running application does not sign company-context tokens or set the transaction-scoped `ledgerops.company_context`; the RLS integration test sets context directly only in its disposable test. The ordinary application runtime role therefore receives no company-ledger table/function grants, and company-specific ledger operations must remain unavailable until a reviewed application context integration is implemented and tested. The test-only `UPDATE (status)` accounting-period grant is not part of the ordinary runtime grant list; it is required only for the separately exercised journal guard's row lock.
+
+Local verification on 2026-12-26 passed the full suite (1,038 tests), the required PostgreSQL report gate (113 PostgreSQL tests, zero skips), TypeScript, and production builds. The successful Actions runs linked above predate this local change, so the new code still needs a fresh CI run before merge; no production configuration or deployment readiness is inferred.
+
 ---
 
 ## J. Step 5: persistent Bookkeeping Review decisions
@@ -633,8 +657,8 @@ Date: 2026-11-09. No production or Render database was contacted. No QuickBooks 
 - `e2e/review.spec.ts` covers API-backed decisions across reload, dismiss/reopen, stale fingerprints, All Clients, save/load errors, retry, and explicit legacy export without automatic import.
 - The PostgreSQL CI workflow runs the review store tests with the existing migration/storage suites and rejects skipped PostgreSQL tests. The Step 5A local unit suite passed (972 passed, 21 skipped, including PostgreSQL-gated tests); TypeScript checks and the production build passed. The focused Bookkeeping Review browser suite passed (11 tests, 4 workers).
 - Step 5A initially had intermittent full-suite browser failures with Vite React preamble errors. Step 5B's root cause and three consecutive passing full-suite runs are recorded in section J.6.
-- **Step 5A PostgreSQL verification is blocked, not passed.** `LEDGEROPS_TEST_DATABASE_URL` was unset; `psql`, `pg_ctl`, Docker and Podman were unavailable; WSL could not be invoked; and `127.0.0.1:5432` was closed. No approved temporary local database was available, so no PostgreSQL connection or installation was attempted. The PostgreSQL-gated integration tests therefore skipped.
-- Migration and store test cases exist for fresh migration, migration 001→002, repeat application, checksum mismatch, concurrency, compatible-data preservation, incompatible-schema rejection, append-only history, isolation, stale/concurrent writes, and recreated stores. They were **not verified against a real PostgreSQL server** in this run. No Step 5A PostgreSQL bugs were confirmed or fixed. No GitHub Actions run occurred for this worktree; no production readiness is inferred.
+- **Historical Step 5A local status:** `LEDGEROPS_TEST_DATABASE_URL` was unset and the local machine then had no PostgreSQL service, so its PostgreSQL-gated tests skipped. That was not a passing database verification. The later base commit passed the two successful GitHub Actions runs linked above; those runs do not cover the current uncommitted runtime-hardening changes.
+- Migration and store cases for fresh migration, migration 001→002, repeat application, checksum mismatch, concurrency, compatible-data preservation, incompatible-schema rejection, append-only history, isolation, stale/concurrent writes, and recreated stores passed in the linked base-commit CI runs. No production readiness is inferred from CI.
 - Coverage distinction: the migration adoption test preserves an existing baseline-store record; there is no dedicated test that inserts a `review_decisions` row and then proves that rerunning migration 002 preserves it. API-level tests validate server-generated identity/time and reject malformed input, but these were not exercised through PostgreSQL; DB-boundary tests do not individually cover every invalid fingerprint/decision value requested in Step 5A.
 
 ### J.6 Step 5B Playwright stabilization
@@ -647,7 +671,7 @@ Date: 2026-11-09. No production or Render database was contacted. No QuickBooks 
 
 ### J.5 Remaining limits and next steps
 
-- Run the dedicated PostgreSQL CI workflow, or provide an explicitly configured disposable local test database, before claiming Step 5A verification. Confirm migration 002 compatibility and trigger behavior there.
+- Run the dedicated PostgreSQL CI workflow for the current runtime-hardening changes before claiming those changes are verified. Confirm production role provisioning and the missing company-context integration separately; CI does not establish production database configuration.
 - No migration or transition has been applied to a production database. Production rollout remains subject to the explicit Step 4 approval process, a reviewed backup, schema inspection and rollback plan.
 - Implement firm/client membership and route-level authorization before any multi-firm deployment or access by clients. Move review finding generation/evidence to trusted server-side records before treating decision notes as authoritative accounting audit evidence.
 - Existing browser records are not automatically discarded, but they remain confined to that browser until exported; no automatic import or bulk merge is supported.

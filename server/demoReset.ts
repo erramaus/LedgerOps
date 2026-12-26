@@ -114,9 +114,10 @@ export class PostgresDemoResetRepository implements DemoResetRepository {
   }
 }
 
-export function createDemoResetRouter(repository: DemoResetRepository) {
+export function createDemoResetRouter(repository: DemoResetRepository, enabled = true) {
   const router = express.Router()
   router.post('/', async (request: Request, response: Response) => {
+    if (!enabled) return response.status(403).json({ error: 'Production demo-data reset requires explicit approval.' })
     const clientIds: unknown = request.body?.clientIds
     if (!Array.isArray(clientIds) || clientIds.length === 0 || clientIds.some((id) => typeof id !== 'string' || !validClientIds.has(id)) || new Set(clientIds).size !== clientIds.length) {
       return response.status(400).json({ error: 'Choose one or more valid demo clients to reset.' })

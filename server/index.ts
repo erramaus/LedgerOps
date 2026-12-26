@@ -7,6 +7,7 @@ import { loadConfig } from './config.js'
 import { createOidcProvider } from './oidc.js'
 import * as quickbooks from './quickbooks.js'
 import { createPostgresSessionStore } from './sessionStore.js'
+import { assertProductionDatabaseReady } from './runtimeDatabase.js'
 import { MemoryReconciliationStore, PostgresReconciliationStore } from './reconciliationStore.js'
 import { MemoryMonthEndStore, PostgresMonthEndStore } from './monthEndStore.js'
 import { MemoryDemoEntryStore, PostgresDemoEntryStore } from './demoEntryStore.js'
@@ -15,8 +16,8 @@ import { MemoryDemoPaymentStore, PostgresDemoPaymentStore } from './demoPaymentS
 import { MemoryDemoWorkpaperStore, PostgresDemoWorkpaperStore } from './demoWorkpaperStore.js'
 import { MemoryDemoResetRepository, PostgresDemoResetRepository } from './demoReset.js'
 import { MemoryReviewDecisionStore, PostgresReviewDecisionStore } from './reviewDecisionStore.js'
-import { seedDemoRecords } from './demoSeed.js'
-import { assertMigrationsCurrent, runMigrations } from './migrations.js'
+import { seedDemoRecords, shouldSeedDemoRecords } from './demoSeed.js'
+import { runMigrations } from './migrations.js'
 
 const port = Number(process.env.PORT || 3001)
 const loaded = loadConfig(process.env)
@@ -26,7 +27,7 @@ if (loaded.databaseUrl) {
   const migrationPool = new pg.Pool({ connectionString: loaded.databaseUrl, max: 1 })
   try {
     if (loaded.app.production) {
-      await assertMigrationsCurrent(migrationPool)
+      await assertProductionDatabaseReady(migrationPool)
     } else {
       const applied = await runMigrations(migrationPool)
       if (applied.length > 0) console.info(`Applied local PostgreSQL migration versions: ${applied.join(', ')}.`)
@@ -44,7 +45,9 @@ if (loaded.missing.length > 0) {
 } else {
   authProvider = createOidcProvider(loaded.oidc!)
   if (loaded.databaseUrl) {
-    sessionStore = createPostgresSessionStore(loaded.databaseUrl)
+    sessionStore = createPostgresSessionStore(loaded.databaseUrl, {
+      createTableIfMissing: !loaded.app.production,
+    })
   } else {
     // Only reachable outside production; sessions are lost on restart.
     console.warn('DATABASE_URL is not set: using an in-memory session store (development only).')
@@ -57,7 +60,11 @@ if (!reconciliationStore.durable) console.warn('DATABASE_URL is not set: reconci
 
 const monthEndStore = loaded.databaseUrl ? new PostgresMonthEndStore(loaded.databaseUrl) : new MemoryMonthEndStore()
 if (!monthEndStore.durable) console.warn('DATABASE_URL is not set: month-end records are temporary development records and will be lost on restart.')
-seedDemoRecords(reconciliationStore, monthEndStore).catch((error) => console.warn('Demo scenario records could not be created:', error instanceof Error ? error.message : error))
+if (shouldSeedDemoRecords(loaded.app.production, loaded.app.productionDemoDataApproved === true)) {
+  seedDemoRecords(reconciliationStore, monthEndStore).catch((error) => console.warn('Demo scenario records could not be created:', error instanceof Error ? error.message : error))
+} else {
+  console.info('Production demo scenario seeding is disabled; set LEDGEROPS_PRODUCTION_DEMO_DATA_APPROVED=true to explicitly approve it.')
+}
 
 const demoEntryStore = loaded.databaseUrl ? new PostgresDemoEntryStore(loaded.databaseUrl) : new MemoryDemoEntryStore()
 if (!demoEntryStore.durable) console.warn('DATABASE_URL is not set: manually entered demo transactions are temporary development records and will be lost on restart.')
