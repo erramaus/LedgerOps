@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction, type RefObject } from "react";
 import { demoDataService } from "./services/demoDataService";
+import { useDetailScroll, usePageScroll } from "./useNavigationScroll";
 import type {
   Bill,
   Client,
@@ -283,6 +284,7 @@ type MonthEndCompletion = {
 function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut: () => void; devBypass?: boolean }) {
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const [view, setView] = useState<View>("Dashboard");
+  usePageScroll(view);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [localConnectedCompany, setLocalConnectedCompany] = useState<{ id: string; name: string } | null>(null);
   const [companyOpen, setCompanyOpen] = useState(false);
@@ -1716,8 +1718,9 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
               <button
                 className={`nav-item ${isActive ? "active" : ""} ${!isAvailable ? "disabled" : ""}`}
                 key={item.label}
-                onClick={() =>
-                  isAvailable &&
+                onClick={() => {
+                  if (isActive) window.scrollTo(0, 0);
+                  return isAvailable &&
                   (item.label === "Inbox"
                     ? openInbox()
                     : item.label === "Bookkeeping Review"
@@ -1738,8 +1741,8 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
                                   ? openRequests()
                                   : item.label === "Settings"
                                     ? openSettings()
-                                    : setView(item.label as View))
-                }
+                                    : setView(item.label as View));
+                }}
                 disabled={!isAvailable}
                 title={isAvailable ? item.label : "Coming in the next build"}
               >
@@ -1749,7 +1752,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
               </button>
             );
           })}
-          {accountingWorkspaceEnabled && <button className={`nav-item ${view === "Accounting Workspace" ? "active" : ""}`} onClick={() => setView("Accounting Workspace")}><span className="nav-icon" aria-hidden="true">▤</span>Accounting Workspace</button>}
+          {accountingWorkspaceEnabled && <button className={`nav-item ${view === "Accounting Workspace" ? "active" : ""}`} onClick={() => { if (view === "Accounting Workspace") window.scrollTo(0, 0); setView("Accounting Workspace"); }}><span className="nav-icon" aria-hidden="true">▤</span>Accounting Workspace</button>}
         </nav>
         <div className="sidebar-footer">
           <div className="avatar">{(user.name || user.email).trim().slice(0, 2).toUpperCase()}</div>
@@ -2230,6 +2233,7 @@ function Dashboard({
   documents: ClientDocument[];
   today: string;
 }) {
+  useDetailScroll(client?.id ?? (companyOpen ? "quickbooks" : null));
   if (client || companyOpen)
     return (
       <ClientDashboard
@@ -2550,6 +2554,7 @@ function BookkeepingReview({
   const [reason, setReason] = useState("");
   const [showHistory, setShowHistory] = useState(false);
   const [legacyExportMessage, setLegacyExportMessage] = useState<string | null>(null);
+  useDetailScroll(selectedRecurring?.id ?? null);
   const setFilter = (patch: Partial<FindingFilters>) => setFilters((current) => ({ ...current, ...patch }));
   if (selectedRecurring) {
     return (
@@ -2940,6 +2945,7 @@ function ServerClientRequests(props: Parameters<typeof ClientRequests>[0] & { co
   const [loaded, setLoaded] = useState<{ key: string; requests: ClientRequest[]; documents: ClientDocument[]; durable: boolean } | null>(null);
   const [error, setError] = useState<{ key: string; message: string } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(props.selectedRequest?.id ?? null);
+  useDetailScroll(selectedId);
   const [mode, setMode] = useState<"bookkeeper" | "client">("bookkeeper");
   const [exportError, setExportError] = useState(false);
   useEffect(() => {
@@ -3960,6 +3966,7 @@ function Receivables({
   onSourceChange: (source: AccountSource) => void;
 }) {
   const [filters, setFilters] = useState<ReceivableFilters>(emptyReceivableFilters);
+  useDetailScroll(selectedInvoice?.id ?? null);
   const displayedInvoices = source === "demo" ? (allRows ? allRows.map((row) => row.invoice) : invoices) : quickBooksInvoices;
   const rows: ReceivableRow[] = source === "demo"
     ? allRows ?? invoices.map((invoice) => ({ invoice, clientId, clientName: "" }))
@@ -4240,6 +4247,7 @@ function Payables({
   onSourceChange: (source: AccountSource) => void;
 }) {
   const [filters, setFilters] = useState<BillFilters>(emptyBillFilters);
+  useDetailScroll(selectedBill?.id ?? null);
   const rows: BillRow[] = source === "demo"
     ? allRows ?? bills.map((bill) => ({ bill, clientId, clientName: "" }))
     : quickBooksBills.map((bill) => ({ bill, clientId: QUICKBOOKS_CLIENT_ID, clientName: "QuickBooks Sandbox" }));
@@ -4550,6 +4558,7 @@ function Transactions({
   const [dateMode, setDateMode] = useState<"all" | "month" | "custom">("all");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
+  useDetailScroll(selectedTransaction?.id ?? null);
   const range: DateRange = dateMode === "month" ? monthRange(period) : dateMode === "custom" ? { from: customFrom || undefined, to: customTo || undefined } : {};
   const rangeInvalid = Boolean(range.from && range.to && range.from > range.to);
 
@@ -5570,6 +5579,7 @@ function Reconcile({
   onPeriodChange: (period: Period) => void;
   onSourceChange: (source: AccountSource) => void;
 }) {
+  useDetailScroll(pickClient ? null : clientRef.id);
   const company = source === "demo" ? getAdditionalDemoCompany(clientRef.id) : undefined;
   const companyStatements = company ? companyReconSources(company, period) : [];
   const options: ReconAccount[] =
