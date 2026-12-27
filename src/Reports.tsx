@@ -13,6 +13,7 @@ import { REPORT_DESCRIPTIONS, REPORT_IDS, REPORT_TITLES, loadComparison, loadRep
 import { quickBooksService } from "./services/quickBooksService";
 import { formatPercent, percentChange, plSummary } from "./services/plSummary";
 import { reconciliationService } from "./services/reconciliationService";
+import { useDetailScroll } from "./useNavigationScroll";
 
 const MODES: { id: RangeMode; label: string }[] = [
   { id: "month", label: "Month" },
@@ -130,7 +131,9 @@ export function Reports({
   clientChoices?: { id: string; name: string }[];
   onSelectClient?: (id: string) => void;
 }) {
+  useDetailScroll(needsClient ? null : clientId);
   const [selected, setSelected] = useState<ReportId | null>(null);
+  useDetailScroll(selected);
   useEffect(() => {
     if (homeSignal) setSelected(null);
   }, [homeSignal]);
