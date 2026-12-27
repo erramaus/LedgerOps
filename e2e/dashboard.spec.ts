@@ -15,6 +15,40 @@ async function start(page: Page) {
 }
 
 test.describe('Dashboard usability', () => {
+  for (const width of [320, 375, 390, 768, 1280]) {
+    test(`keeps header controls within the viewport at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await start(page)
+      const header = page.locator('.topbar')
+      for (const screen of ['Dashboard', 'Clients', 'Payables', 'Reports']) {
+        if (screen !== 'Dashboard') await nav(page, new RegExp(screen)).click()
+        await expect(header.getByRole('button', { name: 'Get help' })).toBeVisible()
+        const result = await header.evaluate((element) => {
+          const headerBounds = element.getBoundingClientRect()
+          const controls = [...element.querySelectorAll('h1, .client-switcher select, .data-source-switch button, .help-button')]
+          const clipped = controls.flatMap((control) => {
+            const bounds = control.getBoundingClientRect()
+            if (bounds.left < headerBounds.left - 1 || bounds.right > Math.min(headerBounds.right, document.documentElement.clientWidth) + 1) {
+              return [control.textContent?.trim() || control.getAttribute('aria-label') || control.tagName]
+            }
+            for (let parent = control.parentElement; parent && parent !== element; parent = parent.parentElement) {
+              const style = getComputedStyle(parent)
+              const parentBounds = parent.getBoundingClientRect()
+              if (['hidden', 'clip', 'auto', 'scroll'].includes(style.overflowX)
+                && (bounds.left < parentBounds.left - 1 || bounds.right > parentBounds.right + 1)) {
+                return [control.textContent?.trim() || control.tagName]
+              }
+            }
+            return []
+          })
+          return { count: controls.length, clipped }
+        })
+        expect(result.count, screen).toBe(5)
+        expect(result.clipped, screen).toEqual([])
+      }
+    })
+  }
+
   test('summary cards are grouped, keep all nine metrics, and open the matching tab', async ({ page }) => {
     await start(page)
     for (const group of ['Clients', 'Review work', 'Money and priorities']) {

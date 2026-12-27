@@ -23,6 +23,7 @@ import { ReconciliationApiError, reconciliationService, type RecordSummary, type
 import { filterHistory, formatLongDate, formatMonthKey, historyMonths, lastCompleted, monthKey, periodStatus, recordStatus, summarizePeriod, type MonthRef, type PeriodStatus } from "./services/reconStatus";
 import { MissingTransactionPanel, type EntryPrefill, type EntryTools } from "./MissingTransaction";
 import { displayBalance, netChangeCents, nextStatementDate, validateStatement } from "./services/statementStep";
+import { useDetailScroll } from "./useNavigationScroll";
 import { completionChecklist, outstandingBasis } from "../shared/completionChecklist";
 import { acceptMatch, classifyTxn, matchEvidence, planBulkClear, validateManualMatch } from "./services/matchView";
 
@@ -85,6 +86,7 @@ export function ReconcileWorkspace({
   entryTools?: EntryTools;
 }) {
   const [step, setStep] = useState<Step>("accounts");
+  useDetailScroll(step === "accounts" ? null : step);
   const [storage, setStorage] = useState<Storage | null>(null);
   const [records, setRecords] = useState<RecordSummary[]>([]);
   const [listError, setListError] = useState<string | null>(null);

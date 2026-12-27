@@ -36,8 +36,27 @@ test.describe('Demo Mode invoice and bill payments', () => {
     await expect(page.getByTestId('invoice-remaining')).toHaveText('$1,480.00')
 
     await enterPayment(page, 'invoice', '1480.00')
-    await payAction(page, 'invoice').getByRole('button', { name: 'Record full payment $1,480.00' }).click()
-    await expect(page.locator('.review-header .inbox-status')).toHaveText('Paid')
+    let releasePayment = () => {}
+    const paymentGate = new Promise<void>((resolve) => { releasePayment = resolve })
+    await page.route('**/api/demo-payments', async (route) => {
+      if (route.request().method() === 'POST') await paymentGate
+      await route.fallback()
+    })
+    const paymentRequest = page.waitForRequest((request) =>
+      request.method() === 'POST' && new URL(request.url()).pathname === '/api/demo-payments')
+    try {
+      await payAction(page, 'invoice').getByRole('button', { name: 'Record full payment $1,480.00' }).click()
+      await paymentRequest
+      const header = page.locator('.review-header')
+      await expect(header.getByText('Partially Paid', { exact: true })).toBeVisible()
+      await expect(header.getByText('Overdue', { exact: true })).toBeVisible()
+      const paid = expect(header.getByText('Paid', { exact: true })).toBeVisible()
+      await expect(header.locator('.inbox-status')).toHaveCount(2)
+      releasePayment()
+      await paid
+    } finally {
+      releasePayment()
+    }
     await expect(page.getByTestId('payment-history-row')).toHaveCount(2)
     expect((await demoPayments.store.list(DEMO_CLIENT_ID))[0].payments.map((payment) => payment.amountCents)).toEqual([50_000, 148_000])
     expect(quickBooks.writes).toEqual([])
@@ -102,7 +121,7 @@ test.describe('Demo Mode invoice and bill payments', () => {
     action = await enterPayment(page, 'bill', '1284.00')
     await expect(action.getByRole('button', { name: 'Record full payment $1,284.00' })).toBeEnabled()
     await action.getByRole('button', { name: 'Record full payment $1,284.00' }).click()
-    await expect(page.locator('.review-header .inbox-status')).toHaveText('Paid')
+    await expect(page.locator('.review-header').getByText('Paid', { exact: true })).toBeVisible()
     await expect(page.getByTestId('payment-history-row')).toHaveCount(2)
     expect((await demoPayments.store.list(DEMO_CLIENT_ID))[0].payments[0].history).toHaveLength(2)
 
