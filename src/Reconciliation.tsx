@@ -391,10 +391,16 @@ export function ReconcileClientPicker({ clients, period, source, onOpen }: { cli
   useEffect(() => {
     let live = true;
     setLoading(true);
-    Promise.all(clients.map(async (client) => [client.id, (await reconciliationService.list(source, client.id)).records] as const)).then(
-      (entries) => { if (live) { setByClient(Object.fromEntries(entries)); setError(null); setLoading(false); } },
-      (failure: unknown) => { if (live) { setError(failure instanceof Error ? failure.message : "Unable to load saved reconciliations."); setLoading(false); } },
-    );
+    Promise.allSettled(clients.map((client) => reconciliationService.list(source, client.id))).then((results) => {
+      if (!live) return;
+      const loaded: Record<string, RecordSummary[]> = {};
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") loaded[clients[index].id] = result.value.records;
+      });
+      setByClient(loaded);
+      setError(results.some((result) => result.status === "rejected") ? "Some saved reconciliations could not be loaded." : null);
+      setLoading(false);
+    });
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ids, source]);
@@ -412,7 +418,7 @@ export function ReconcileClientPicker({ clients, period, source, onOpen }: { cli
             <div className="reconciliation-account-card kind-bank" key={client.id} data-testid="recon-client-card">
               <div className="account-card-header"><span className="account-icon">Client</span><span><strong>{client.name}</strong><small>{client.accountIds.length} accounts · {formatMonthKey(monthKey(period))}</small></span></div>
               <div className="account-card-details">
-                {loading ? <span><small>Loading status…</small></span> : (["Completed", "In progress", "Blocked", "Not started"] as const).map((status) => <span key={status}><small>{status}</small><strong>{counts[status]}</strong></span>)}
+                {loading ? <span><small>Loading status…</small></span> : !byClient[client.id] ? <span><small>Unavailable</small></span> : (["Completed", "In progress", "Blocked", "Not started"] as const).map((status) => <span key={status}><small>{status}</small><strong>{counts[status]}</strong></span>)}
               </div>
               <button className="primary-button" onClick={() => onOpen(client.id)} aria-label={`Open reconciliations for ${client.name}`}>Open {client.name} <span>→</span></button>
             </div>

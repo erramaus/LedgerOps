@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { DemoProfiles, useDemoProfiles, type ProfileDirectory } from "./DemoProfiles";
 import { demoDataService } from "./services/demoDataService";
 import { useDetailScroll, usePageScroll } from "./useNavigationScroll";
 import type {
@@ -39,7 +40,6 @@ import {
   taskStatuses,
   taskTypes,
   type ClientRecords,
-  monthEndPercent,
   type TaskPriority,
   type TaskStatus,
   type TaskType,
@@ -132,6 +132,7 @@ import {
 } from "./services/clientPortal";
 import { ReconcileClientPicker, ReconcileWorkspace, type ReconAccount } from "./Reconciliation";
 import { AccountantTools } from "./AccountantTools";
+import { summarizePeriod } from "./services/reconStatus";
 import { demoReconSources } from "./data/demoReconciliation";
 import { DEMO_RECONCILIATION_ACCOUNTS, demoEarlierRegister } from "../shared/demoBooks";
 import { ADDITIONAL_DEMO_CLIENT_IDS, getAdditionalDemoCompany } from "../shared/demoCompanyBooks";
@@ -265,7 +266,8 @@ type MonthEndCompletion = {
 function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut: () => void; devBypass?: boolean }) {
   const [currentDate, setCurrentDate] = useState(() => new Date());
   const [view, setView] = useState<View>("Dashboard");
-  usePageScroll(view);
+  const directory = useDemoProfiles(user.sub, () => { setSelectedClient(null); setView("Clients"); });
+  usePageScroll(`${view}:${directory.active?.id ?? ""}`);
   const [selectedClient, setSelectedClient] = useState<Client | null>(null);
   const [companyOpen, setCompanyOpen] = useState(false);
   const [ownTransactions, setTransactions] =
@@ -672,6 +674,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
 
   // Anything opened for one client must not stay open for another.
   const selectClient = (client: Client | null) => {
+    directory.setActive(null);
     setSelectedClient(client);
     setCompanyOpen(false);
     setSelectedTransaction(null);
@@ -745,14 +748,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
     if (view === "Reports") setHomeSignal((count) => count + 1);
     setView("Reports");
   };
-  // Month End shows one client's books even while "All clients" is selected. Opening a workflow from it must open that same client.
-  const keepMonthEndClient = () => {
-    if (appDataSource !== "demo" || activeClient) return;
-    const owner = clients.find((client) => client.id === monthEndClient.id);
-    if (owner) selectClient(owner);
-  };
   const openStepView = (destination: StepView) => {
-    keepMonthEndClient();
     return destination === "Transactions" ? openTransactions()
       : destination === "Bookkeeping Review" ? setView("Bookkeeping Review")
       : destination === "Reconcile" ? openReconcile()
@@ -1319,7 +1315,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   const monthEndClient = source === "demo" ? { id: (selectedClient ?? demoClient).id, name: (selectedClient ?? demoClient).name } : { id: QUICKBOOKS_CLIENT_ID, name: sandboxName };
   const todayIso = localIsoDate(currentDate);
   const monthEndView = useMonthEnd({
-    enabled: view === "Month End" || (source === "demo" && (view === "Dashboard" || view === "Clients")),
+    enabled: (view === "Month End" && (source !== "demo" || Boolean(selectedClient))) || (source === "demo" && scopeViews.includes(view)),
     source,
     client: monthEndClient,
     period,
@@ -1377,7 +1373,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
     const company = getAdditionalDemoCompany(item.client.id);
     return { id: item.client.id, name: item.client.name, ledger: mergeDemoPayments(paymentBooks, mergeDemoJournals(journalRecords, mergedLedger(demoEntries, company?.ledger, item.client.id), item.client.id), item.client.id), transactions: item.transactions, requests: item.requests };
   }), [otherClientBase, paymentBooks, journalRecords, demoEntries]);
-  const otherClientMonthEnd = useClientsMonthEnd({ enabled: source === "demo" && !selectedClient && ["Dashboard", "Clients", "Inbox", "Bookkeeping Review"].includes(view), contexts: otherClientContexts, period, today: todayIso, refreshToken: `${view}:${demoResetRevision}` });
+  const { items: otherClientMonthEnd, reconciliations: otherRecon } = useClientsMonthEnd({ enabled: source === "demo" && (!selectedClient || view === "Clients") && scopeViews.includes(view), contexts: otherClientContexts, period, today: todayIso, refreshToken: `${view}:${demoResetRevision}` });
   const otherClientRecords = useMemo<ClientRecords[]>(() => otherClientBase.map((item) => {
     const stored = otherClientMonthEnd[item.client.id];
     return stored ? { ...item, monthEnd: stored } : item;
@@ -1462,12 +1458,13 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   const visibleTasks = filterTasks(allTasks, { clientId: activeClient?.id });
   const hasDetail = !activeClient || activeClient.id === demoClient.id || ADDITIONAL_DEMO_CLIENT_IDS.includes(activeClient.id);
   const showNoDetail = Boolean(activeClient) && !hasDetail && detailViews.includes(view);
-  const scopeName = source === "demo" ? activeClient?.name ?? demoClient.name : sandboxName;
+  const scopeName = source === "demo" ? activeClient?.name ?? "All clients" : sandboxName;
   const clientMonthEnd = (client: Client) => {
-    if (client.id !== demoClient.id && !ADDITIONAL_DEMO_CLIENT_IDS.includes(client.id)) return null;
-    if (selectedClient?.id === client.id && monthEndView.checklist) return completionPercent(monthEndView.checklist);
-    const stored = otherClientMonthEnd[client.id];
-    return stored ? monthEndPercent(stored) : client.monthEnd;
+    if (client.id === dataClient.id) {
+      return monthEndView.status === "ready" && monthEndView.checklist ? completionPercent(monthEndView.checklist) : null;
+    }
+    const items = otherClientMonthEnd[client.id];
+    return items?.length ? Math.round(100 * items.filter(item => item.status === "Complete").length / items.length) : null;
   };
   const openedMonthEnd = source === "demo" ? (selectedClient ? clientMonthEnd(selectedClient) : null) : monthEndView.checklist ? completionPercent(monthEndView.checklist) : null;
 
@@ -1553,6 +1550,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
                 className={`nav-item ${isActive ? "active" : ""} ${!isAvailable ? "disabled" : ""}`}
                 key={item.label}
                 onClick={() => {
+                  if (directory.active && ["Clients", "Dashboard", "Settings"].includes(item.label)) selectClient(null);
                   if (isActive) window.scrollTo(0, 0);
                   return isAvailable &&
                   (item.label === "Inbox"
@@ -1618,7 +1616,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
             </h1>
           </div>
           <div className="global-source-area">
-            <ClientSwitcher source={source} clients={clients} selected={activeClient} sandboxName={sandboxName} onSelect={selectClient} />
+            <ClientSwitcher directory={directory} source={source} clients={clients} selected={activeClient} sandboxName={sandboxName} onSelect={selectClient} />
             <AccountSourceSwitch source={appDataSource} onChange={changeAppDataSource} />
             <span className={`source-badge ${source}`}>{source === "demo" ? "Demo data" : "QuickBooks Sandbox"}</span>
             {appDataSource === "quickbooks" && <div className="global-source-meta"><strong>{quickBooksCompany?.CompanyName || "QuickBooks Sandbox"}</strong><span>Sandbox · Write Enabled · Test Data Only</span></div>}
@@ -1629,9 +1627,14 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
           </button>
         </header>
 
-        {scopeViews.includes(view) && <ScopeNotice source={source} client={activeClient} />}
+        {!directory.active && scopeViews.includes(view) && <ScopeNotice source={source} client={activeClient} />}
 
-        {showNoDetail && activeClient ? (
+        {directory.active ? (
+          <div className="page-content">
+            {view !== "Clients" && <p role="status">{view} requires books. Select a demo company with books to continue.</p>}
+            <DemoProfiles key={directory.active.id} directory={directory} reserved={clients.map(c => c.name)} />
+          </div>
+        ) : showNoDetail && activeClient ? (
           <NoDetailNotice
             client={activeClient}
             monthEnd={clientMonthEnd(activeClient)}
@@ -1640,6 +1643,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
           />
         ) : view === "Dashboard" ? (
           <Dashboard
+            transactionCount={source === "demo" ? tabTransactions.filter(needsAttention).length : undefined}
             client={activeClient}
             companyOpen={source === "quickbooks" && companyOpen}
             companyName={sandboxName}
@@ -1673,6 +1677,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
           />
         ) : view === "Clients" ? (
           <Clients
+            directory={directory}
             source={source}
             clients={clients}
             tasks={allTasks}
@@ -1682,7 +1687,14 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
             period={period}
             today={todayIso}
             monthEndFor={clientMonthEnd}
-            monthEndLive={(client) => (selectedClient?.id === client.id && Boolean(monthEndView.checklist)) || Boolean(otherClientMonthEnd[client.id])}
+            reconciliationFor={(client) => {
+              const saved = client.id === dataClient.id ? monthEndView.reconciliations : otherRecon[client.id];
+              if (saved === undefined) return "Loading…";
+              if (saved === null) return "Unavailable";
+              const counts = summarizePeriod(saved, demoAccountIds(client.id), period);
+              return Object.entries(counts).filter(([, count]) => count > 0)
+                .map(([status, count]) => count + " " + status).join(" · ") || "No accounts";
+            }}
             onOpen={openClient}
             onOpenReconcile={(client) => { selectClient(client); setView("Reconcile"); }}
             onOpenCompany={openCompany}
@@ -1809,7 +1821,20 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
             }
           />
         ) : view === "Month End" ? (
-          <MonthEnd
+          source === "demo" && !activeClient ? (
+            <section className="page-content">
+              <h2>Choose a client for Month End</h2>
+              <p className="muted">Each checklist belongs to one company. Choose whose books to review.</p>
+              <div className="client-card-grid month-client-picker">
+                {clients.map(client => (
+                  <button className="full-client-card" key={client.id} onClick={() => selectClient(client)}>
+                    Open Month End for {client.name} →
+                  </button>
+                ))}
+              </div>
+            </section>
+          ) : <MonthEnd
+            key={`${source}:${monthEndClient.id}`}
             source={appDataSource}
             clientName={monthEndClient.name}
             period={period}
@@ -1912,7 +1937,7 @@ function TaskCardList({ tasks, showClient, today, onOpenTask }: { tasks: WorkTas
   );
 }
 
-function ClientSwitcher({ source, clients, selected, sandboxName, onSelect }: { source: AccountSource; clients: Client[]; selected: Client | null; sandboxName: string; onSelect: (client: Client | null) => void }) {
+function ClientSwitcher({ directory, source, clients, selected, sandboxName, onSelect }: { directory: ProfileDirectory; source: AccountSource; clients: Client[]; selected: Client | null; sandboxName: string; onSelect: (client: Client | null) => void }) {
   if (source === "quickbooks")
     return (
       <label className="client-switcher" title="QuickBooks Sandbox connects one company. Switching clients is not available yet.">
@@ -1923,9 +1948,14 @@ function ClientSwitcher({ source, clients, selected, sandboxName, onSelect }: { 
   return (
     <label className="client-switcher">
       <span>Client</span>
-      <select value={selected?.id ?? ""} onChange={(event) => onSelect(clients.find((client) => client.id === event.target.value) ?? null)}>
+      <select value={directory.active?.id ?? selected?.id ?? ""} onChange={(event) => {
+        const id = event.target.value;
+        onSelect(clients.find(client => client.id === id) ?? null);
+        directory.setActive(directory.profiles.find(profile => profile.id === id) ?? null);
+      }}>
         <option value="">All clients</option>
         {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+        {directory.profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.name} (profile only)</option>)}
       </select>
     </label>
   );
@@ -1958,6 +1988,7 @@ function NoDetailNotice({ client, monthEnd, onOpenDetailed, onBack }: { client: 
 }
 
 function Dashboard({
+  transactionCount,
   client,
   companyOpen,
   companyName,
@@ -1989,6 +2020,7 @@ function Dashboard({
   documents,
   today,
 }: {
+  transactionCount?: number;
   client: Client | null;
   companyOpen: boolean;
   companyName: string;
@@ -2024,6 +2056,7 @@ function Dashboard({
   if (client || companyOpen)
     return (
       <ClientDashboard
+        transactionCount={transactionCount}
         today={today}
         client={client}
         companyName={companyName}
@@ -2083,7 +2116,7 @@ function Dashboard({
         <div className="metric-group">
           <h3 className="metric-group-title">Review work</h3>
           <div className="metric-group-cards">
-            <MetricCard label="Transactions to review" value={value(summary.transactions)} note="Needs a look" tone="amber" onClick={onTransactions} />
+            <MetricCard label="Transactions to review" value={value(transactionCount ?? summary.transactions)} note={source === "demo" ? "Category or receipt" : "Needs a look"} tone="amber" onClick={onTransactions} />
             <MetricCard label="Reconciliation issues" value={value(summary.reconciliation)} note="Accounts to check" tone="blue" onClick={onReconcile} />
             <MetricCard label="Client questions" value={value(summary.clientQuestions)} note="Open requests" tone="purple" onClick={onOpenRequests} />
           </div>
@@ -2161,7 +2194,12 @@ function Dashboard({
 }
 
 
+function demoAccountIds(id: string) {
+  return id === demoClient.id ? demoReconSources.map((item) => item.id) : getAdditionalDemoCompany(id)?.reconciliationAccounts.map((account) => account.id) ?? [];
+}
+
 function Clients({
+  directory,
   source,
   clients,
   tasks,
@@ -2171,11 +2209,12 @@ function Clients({
   period,
   today,
   monthEndFor,
-  monthEndLive,
+  reconciliationFor,
   onOpen,
   onOpenReconcile,
   onOpenCompany,
 }: {
+  directory: ProfileDirectory;
   source: AccountSource;
   clients: Client[];
   tasks: WorkTask[];
@@ -2185,8 +2224,7 @@ function Clients({
   period: Period;
   today: string;
   monthEndFor: (client: Client) => number | null;
-  /** True when the month-end figure was calculated for the selected period rather than being the stored summary. */
-  monthEndLive: (client: Client) => boolean;
+  reconciliationFor: (client: Client) => string;
   onOpen: (client: Client) => void;
   onOpenReconcile: (client: Client) => void;
   onOpenCompany: () => void;
@@ -2201,13 +2239,8 @@ function Clients({
           <h2>Clients</h2>
           <p className="muted">Keep every company moving forward.</p>
         </div>
-        <div className="add-client">
-          <button className="primary-button" disabled aria-describedby="add-client-note">
-            Add client <span>+</span>
-          </button>
-          <small id="add-client-note" className="muted">Not available yet: adding clients has not been built.</small>
-        </div>
       </section>
+      {source === "demo" && <DemoProfiles directory={directory} reserved={clients.map(c => c.name)} />}
       <div className="client-card-grid">
         {source === "quickbooks" ? (
           <button className="full-client-card" onClick={onOpenCompany}>
@@ -2246,9 +2279,7 @@ function Clients({
             const monthEnd = monthEndFor(client);
             const notice = periodNotice(period, client.month, today);
             const attention = attentionStatus(open);
-            // Stored summary figures only describe their own period; never present them for another one.
-            const monthEndShown = monthEnd !== null && (notice.figuresMatch || monthEndLive(client)) ? monthEnd : null;
-            const monthEndLabel = monthEndStatus(monthEndShown);
+            const monthEndLabel = monthEndStatus(monthEnd);
             const next = nextTaskFor(tasks, client.id, today);
             return (
               <article className="full-client-card" key={client.id} data-client-id={client.id}>
@@ -2273,7 +2304,7 @@ function Clients({
                   <span>
                     <small>Reconciliation</small>
                     <button className="card-action reconcile-link" onClick={() => onOpenReconcile(client)} aria-label={`Open Reconcile for ${client.name}`}>
-                      {notice.figuresMatch ? client.reconciliation : `Check ${notice.label}`} <span aria-hidden="true">→</span>
+                      {reconciliationFor(client)} <span aria-hidden="true">→</span>
                     </button>
                   </span>
                   <span>
@@ -2284,10 +2315,10 @@ function Clients({
                 <div className="client-card-progress">
                   <span>
                     <small>{monthEndLabel.label}</small>
-                    <strong>{monthEndShown === null ? (monthEnd === null ? NOT_AVAILABLE : `Not available for ${notice.label}`) : `${monthEndShown}%`}</strong>
+                    <strong>{monthEnd === null ? NOT_AVAILABLE : `${monthEnd}%`}</strong>
                   </span>
                   <span className="progress-bar">
-                    <span style={{ width: `${monthEndShown ?? 0}%` }} />
+                    <span style={{ width: `${monthEnd ?? 0}%` }} />
                   </span>
                   <span className="row-arrow" aria-hidden="true">→</span>
                 </div>
@@ -2602,7 +2633,7 @@ function Inbox({
         <div>
           <h2>Bookkeeping Inbox</h2>
           <p className="muted">
-            Everything that needs your attention, in one place. Showing: {scopeLabel}.
+            Showing: {scopeLabel}. Counts here are tasks. One transaction can have several tasks.
           </p>
         </div>
         <span className="attention-summary">
@@ -3197,7 +3228,7 @@ function ClientRequestDetail({
       </button>
       <section className="review-header">
         <div>
-          <p className="eyebrow">{role === "client" ? "SIMULATED CLIENT PORTAL" : "CLIENT REQUEST"} · <ClientName upper /></p>
+          <p className="eyebrow">{role === "client" ? "SIMULATED CLIENT PORTAL" : "CLIENT REQUEST"} · {source === "demo" ? request.client.toUpperCase() : <ClientName upper />}</p>
           <h2>{request.relatedTransaction || request.requestType}</h2>
           <p className="muted">
             {request.requestType} · Created {request.dateCreated}{request.relatedAmount ? ` · ${request.relatedAmount}` : ""}{request.dueDate ? ` · due ${formatDueDate(request.dueDate)}` : ""}{due ? ` (${due.label})` : ""}
@@ -5037,7 +5068,7 @@ function Reconcile({
           clients={[demoClient.id, ...ADDITIONAL_DEMO_CLIENT_IDS].map((id) => ({
             id,
             name: clientChoices.find((client) => client.id === id)?.name ?? (id === demoClient.id ? demoClient.name : getAdditionalDemoCompany(id)?.clientName ?? id),
-            accountIds: id === demoClient.id ? demoReconSources.map((item) => item.id) : getAdditionalDemoCompany(id)?.reconciliationAccounts.map((account) => account.id) ?? [],
+            accountIds: demoAccountIds(id),
           }))}
           period={period}
           source="demo"
@@ -5090,6 +5121,7 @@ function quickBooksBalance(accounts: LedgerAccount[], accountType: string) {
 }
 
 function ClientDashboard({
+  transactionCount,
   client,
   companyName,
   source,
@@ -5113,6 +5145,7 @@ function ClientDashboard({
   documents,
   today,
 }: {
+  transactionCount?: number;
   client: Client | null;
   companyName: string;
   source: AccountSource;
@@ -5148,7 +5181,7 @@ function ClientDashboard({
   const accountsPayable = isDemo ? client!.accountsPayable : money("Accounts Payable");
   const status = (value: number, available_: boolean, unit: string) => (!available_ ? NOT_AVAILABLE : value === 0 ? "None" : `${value} ${unit}`);
   const toneFor = (value: number, text: string) => (text === NOT_AVAILABLE ? "amber" : value === 0 ? "green" : "red");
-  const transactionsOpen = summary.transactions;
+  const transactionsOpen = transactionCount ?? summary.transactions;
   const reconciliationOpen = summary.reconciliation;
   const questionsOpen = summary.clientQuestions;
   const uncategorized = kindCount("uncategorized");

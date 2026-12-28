@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import App from './App'
+import { needsAttention } from './services/transactionReview'
 import { demoDataService } from './services/demoDataService'
 import { companyBills, companyInvoices, companyMonthEndItems, companyReconciliationAccounts, companyRequests, companyTransactions } from './services/demoCompanyData'
 import type { MonthEndItem } from './data/demoData'
@@ -54,7 +55,8 @@ describe('dashboard first render (demo data)', () => {
   it('shows figures calculated from the demo records', () => {
     expect(metric('Clients')).toBe(String(clients.length))
     expect(metric('Clients needing attention')).toBe(String(summary.clientsNeedingAttention))
-    expect(metric('Transactions to review')).toBe(String(summary.transactions))
+    const allTransactions = [...transactions, ...ADDITIONAL_DEMO_CLIENT_IDS.flatMap(id => companyTransactions(getAdditionalDemoCompany(id)!))]
+    expect(metric('Transactions to review')).toBe(String(allTransactions.filter(needsAttention).length))
     expect(metric('Reconciliation issues')).toBe(String(summary.reconciliation))
     expect(metric('Overdue invoices')).toBe(String(summary.overdueInvoices))
     expect(metric('Overdue bills')).toBe(String(summary.overdueBills))

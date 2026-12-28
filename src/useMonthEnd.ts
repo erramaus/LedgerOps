@@ -28,6 +28,7 @@ type Args = {
 };
 
 export type MonthEndView = {
+  reconciliations: RecordSummary[] | null | undefined;
   status: "idle" | "loading" | "ready" | "error";
   error: string | null;
   checklist: Checklist | null;
@@ -51,6 +52,7 @@ export function useMonthEnd(args: Args): MonthEndView {
   const { enabled, source, client, period, today, demoTransactions, requests, quickBooksData, refreshToken, ledger } = args;
   const key = periodKey(period);
   const recordId = monthEndId(source, client.id, key);
+  const [loadedId, setLoadedId] = useState<string | null>(null);
   const [status, setStatus] = useState<MonthEndView["status"]>("idle");
   const [error, setError] = useState<string | null>(null);
   const [base, setBase] = useState<MonthEndInputs | null>(null);
@@ -61,11 +63,15 @@ export function useMonthEnd(args: Args): MonthEndView {
   const [actionError, setActionError] = useState<string | null>(null);
   const [reloadCount, setReloadCount] = useState(0);
   const latest = useRef(0);
+  const [recon, setRecon] = useState<{ id: string; records: RecordSummary[] | null }>();
+  const currentId = useRef(recordId);
+  currentId.current = recordId;
 
   useEffect(() => {
     if (!enabled) return;
     const run = ++latest.current;
     setStatus("loading");
+    setActionError(null);
     setError(null);
     (async () => {
       const [recordsResult, recordResult, historyResult, storageResult] = await Promise.allSettled([
@@ -75,6 +81,7 @@ export function useMonthEnd(args: Args): MonthEndView {
         monthEndService.storage(),
       ]);
       if (run !== latest.current) return;
+      setRecon({ id: recordId, records: recordsResult.status === "fulfilled" ? recordsResult.value.records : null });
       if (recordResult.status === "rejected") {
         setStatus("error");
         setError(`The month-end record could not be loaded, so nothing can be checked or changed: ${errorText(recordResult.reason)}`);
@@ -122,6 +129,7 @@ export function useMonthEnd(args: Args): MonthEndView {
         const reason = reconciliationProblem;
         inputs = { ...inputs, bankAccounts: { available: false, reason }, cardAccounts: { available: false, reason } };
       }
+      setLoadedId(recordId);
       setBase(inputs);
       setRecord(stored);
       setHistory(historyResult.status === "fulfilled" ? historyResult.value : []);
@@ -146,6 +154,7 @@ export function useMonthEnd(args: Args): MonthEndView {
     setActionError(null);
     try {
       const next = await action();
+      if (next.id !== currentId.current) return;
       setRecord(next);
       setHistory((current) => [next, ...current.filter((item) => item.id !== next.id)]);
     } catch (cause) {
@@ -158,7 +167,11 @@ export function useMonthEnd(args: Args): MonthEndView {
   }, []);
 
   return {
-    status, error, checklist, record, history, storage, busy, actionError,
+    status, error, storage, busy, actionError,
+    reconciliations: status !== "loading" && recon?.id === recordId ? recon.records : undefined,
+    checklist: loadedId === recordId ? checklist : null,
+    record: loadedId === recordId ? record : null,
+    history: loadedId === recordId ? history : [],
     clearActionError: () => setActionError(null),
     signOff: (step, note, review) => run(() => monthEndService.signOff(recordId, { step, note, ...review, clientName: client.name, expectedVersion: record?.version ?? 0 })),
     withdraw: (step) => run(() => monthEndService.clearSignOff(recordId, step, record?.version ?? 0)),

@@ -34,32 +34,39 @@ type Args = { enabled: boolean; contexts: ClientMonthEndContext[]; period: Perio
  * Month-end checks for the demo clients other than the selected one. Stored reconciliations and sign-offs are read from the server;
  * a client whose stored state could not be read has no entry, so the caller never treats it as complete.
  */
-export function useClientsMonthEnd({ enabled, contexts, period, today, refreshToken }: Args): Record<string, MonthEndItem[]> {
+export function useClientsMonthEnd({ enabled, contexts, period, today, refreshToken }: Args) {
   const key = periodKey(period);
   const ids = contexts.map((context) => context.id).join(",");
-  const [stored, setStored] = useState<{ key: string; data: Record<string, StoredMonthEnd> }>({ key: "", data: {} });
+  type Entry = { records: RecordSummary[] | null; record: MonthEndRecord | null | undefined };
+  const scope = JSON.stringify([key, ids, refreshToken]);
+  const [stored, setStored] = useState<{ scope: string; data: Record<string, Entry> }>();
   const latest = useRef(0);
 
   useEffect(() => {
     if (!enabled || !ids) return;
     const run = ++latest.current;
-    Promise.all(ids.split(",").map(async (id): Promise<[string, StoredMonthEnd | null]> => {
+    Promise.all(ids.split(",").map(async (id): Promise<[string, Entry]> => {
       const [records, record] = await Promise.allSettled([reconciliationService.list("demo", id), monthEndService.get(monthEndId("demo", id, key))]);
-      return records.status === "fulfilled" && record.status === "fulfilled" ? [id, { records: records.value.records, record: record.value }] : [id, null];
+      return [id, {
+        records: records.status === "fulfilled" ? records.value.records : null,
+        record: record.status === "fulfilled" ? record.value : undefined,
+      }];
     })).then((entries) => {
-      if (run !== latest.current) return;
-      setStored({ key, data: Object.fromEntries(entries.filter((entry): entry is [string, StoredMonthEnd] => entry[1] !== null)) });
-    }, () => { if (run === latest.current) setStored({ key, data: {} }); });
+      if (run === latest.current) setStored({ scope, data: Object.fromEntries(entries) });
+    });
     return () => { latest.current += 1; };
-  }, [enabled, ids, key, today, refreshToken]);
+  }, [enabled, ids, key, today, scope]);
 
   return useMemo(() => {
-    const result: Record<string, MonthEndItem[]> = {};
-    if (stored.key !== key) return result;
-    for (const context of contexts) {
-      const saved = stored.data[context.id];
-      if (saved) result[context.id] = clientMonthEndItems(period, context, saved, today);
+    const items: Record<string, MonthEndItem[]> = {};
+    const reconciliations: Record<string, RecordSummary[] | null> = {};
+    if (enabled && stored?.scope === scope) {
+      for (const context of contexts) {
+        const { records, record } = stored.data[context.id];
+        reconciliations[context.id] = records;
+        if (records && record !== undefined) items[context.id] = clientMonthEndItems(period, context, { records, record }, today);
+      }
     }
-    return result;
-  }, [contexts, stored, key, period, today]);
+    return { items, reconciliations };
+  }, [enabled, contexts, stored, scope, period, today]);
 }
