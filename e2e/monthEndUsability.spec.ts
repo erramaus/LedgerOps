@@ -18,6 +18,8 @@ async function start(page: Page, options: { quickBooks?: FakeQuickBooks } = {}) 
 
 const openMonthEnd = async (page: Page, month?: number) => {
   await nav(page, /Month End/).click()
+  const choose = page.getByRole('button', { name: /Open Month End for ABC Plumbing/ })
+  if (await choose.isVisible()) await choose.click()
   await expect(summary(page)).toBeVisible()
   if (month) {
     await group(page).getByLabel('Month').selectOption(String(month))
@@ -92,7 +94,7 @@ test.describe('Month End: review confirmation', () => {
 })
 
 test.describe('Month End: navigation keeps the client and month', () => {
-  test('with All clients selected, Open Reconcile opens that client workspace', async ({ page }) => {
+  test('Open Reconcile retains the selected client', async ({ page }) => {
     await start(page)
     await openMonthEnd(page, 8)
     await page.getByTestId('step-reconcile-bank').getByRole('button', { name: /Open Reconcile/ }).click()

@@ -15,12 +15,12 @@ async function start(page: Page) {
 }
 
 test.describe('Clients tab usability', () => {
-  test('shows five demo cards with no repeated connection text and a disabled, explained Add client', async ({ page }) => {
+  test('shows five demo cards with no repeated connection text and an available demo profile form', async ({ page }) => {
     await start(page)
     await expect(page.locator('article.full-client-card')).toHaveCount(5)
     await expect(page.getByText('Not connected (demo client)')).toHaveCount(0)
-    await expect(page.getByRole('button', { name: /Add client/ })).toBeDisabled()
-    await expect(page.getByText(/Not available yet/)).toBeVisible()
+    await expect(page.getByRole('button', { name: /Add client/ })).toBeEnabled()
+    await expect(page.getByText(/Profiles stay in this browser/)).toBeVisible()
     await expect(page.locator('article.full-client-card button')).toHaveCount(10)
   })
 
@@ -55,4 +55,36 @@ test.describe('Clients tab usability', () => {
     await expect(card).toContainText('Period: August 2026')
     await expect(card).toContainText('Historical period')
   })
+})
+
+test('Clients matches saved account counts on Reconcile for each company', async ({ page }) => {
+  await start(page)
+  await nav(page, /Reconcile/).click()
+  const cards = page.getByTestId('recon-client-card')
+  await expect(cards).toHaveCount(5)
+  await expect(cards.locator('.account-card-details strong')).toHaveCount(20)
+  const expected = await cards.evaluateAll(nodes => nodes.map(card => ({
+    name: card.querySelector('.account-card-header strong')!.textContent!,
+    labels: [...card.querySelectorAll('.account-card-details span')].map(item =>
+      item.querySelector('strong')!.textContent + ' ' + item.querySelector('small')!.textContent
+    ).filter(label => !label.startsWith('0 ')).sort(),
+  })))
+  await nav(page, /Clients/).click()
+  for (const { name, labels } of expected) {
+    const link = page.getByRole('button', { name: 'Open Reconcile for ' + name })
+    await expect(link).toContainText(labels[0])
+    expect((await link.innerText()).replace('→', '').trim().split(' · ').sort()).toEqual(labels)
+  }
+})
+
+test('a failed reconciliation lookup affects only that client on both pages', async ({ page }) => {
+  await mockApp(page)
+  await page.route(/\/api\/reconciliations\?.*clientId=green-leaf-landscaping/, route => route.fulfill({ status: 503, json: {} }))
+  await page.goto('./')
+  await nav(page, /Clients/).click()
+  await expect(page.locator('.reconcile-link').filter({ hasText: 'Unavailable' })).toHaveCount(1)
+  await expect(page.locator('.reconcile-link').filter({ hasText: 'Not started' })).toHaveCount(4)
+  await nav(page, /Reconcile/).click()
+  await expect(page.getByTestId('recon-client-card').filter({ hasText: 'Green Leaf' })).toContainText('Unavailable')
+  await expect(page.getByTestId('recon-client-card').filter({ hasText: 'Not started' })).toHaveCount(4)
 })

@@ -27,6 +27,8 @@ async function start(page: Page, options: { quickBooks?: FakeQuickBooks; reconci
 
 const openMonthEnd = async (page: Page, month?: number) => {
   await nav(page, /Month End/).click()
+  const choose = page.getByRole('button', { name: /Open Month End for ABC Plumbing/ })
+  if (await choose.isVisible()) await choose.click()
   await expect(summary(page)).toBeVisible()
   if (month) {
     await choosePeriod(page, month)
