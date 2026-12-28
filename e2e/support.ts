@@ -284,6 +284,8 @@ export async function mockApp(page: Page, options: { authenticated?: boolean; de
     unexpected.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`)
     return route.abort()
   })
+  await page.route('**/api/local-ledger/clients', (route) => json(route, { error: 'Local workspace not configured.' }, 404))
+  await page.route('**/api/local-ledger/company', (route) => json(route, { error: 'Local workspace not configured.' }, 404))
   await page.route('**/api/auth/session', (route) =>
     json(route, options.authenticated === false ? { configured: true, authenticated: false } : { configured: true, authenticated: true, user, csrfToken: CSRF_TOKEN, ...(options.devBypass ? { devBypass: true } : {}) }),
   )

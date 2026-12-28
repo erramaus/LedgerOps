@@ -10,6 +10,9 @@ import { PostgresLocalClientManagementStore, type LocalClientDetails } from './l
 import { createIsolatedSchema, decideFromEnvironment, type IsolatedSchema } from './testDatabase.js'
 
 const database = decideFromEnvironment()
+if (!database.ok && process.env.LEDGEROPS_REQUIRE_POSTGRES === 'true') {
+  throw new Error(`Required local client onboarding PostgreSQL tests cannot run: ${database.reason}`)
+}
 let schema: IsolatedSchema | undefined
 let admin: pg.Pool | undefined
 let store: PostgresLocalClientManagementStore | undefined

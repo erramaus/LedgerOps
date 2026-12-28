@@ -205,8 +205,21 @@ test('local client onboarding keeps two fictional company books separate across 
   const firstName = `Fictional Onboarding A ${suffix}`
   const secondName = `Fictional Onboarding B ${suffix}`
   const firstAccount = `Onboarding Account ${suffix}`
+  const secondAccount = `Second Onboarding Account ${suffix}`
 
   await login(page, 'ledgerops.dev', password)
+  if (phase === 'after') {
+    if (!process.env.LEDGEROPS_CONNECTED_E2E_CLIENT_SUFFIX) throw new Error('A fixed fictional client suffix is required after restart.')
+    await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Accounting Workspace' }).click()
+    await page.getByLabel('Workspace data provider').selectOption('connected')
+    await page.getByLabel('Connected client').selectOption({ label: firstName })
+    await expect(page.getByRole('cell', { name: firstAccount, exact: true })).toBeVisible()
+    await expect(page.getByRole('cell', { name: secondAccount, exact: true })).toHaveCount(0)
+    await page.getByLabel('Connected client').selectOption({ label: secondName })
+    await expect(page.getByRole('cell', { name: secondAccount, exact: true })).toBeVisible()
+    await expect(page.getByRole('cell', { name: firstAccount, exact: true })).toHaveCount(0)
+    return
+  }
   await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Clients' }).click()
   await page.getByRole('button', { name: /Add Client/ }).click()
   await page.getByLabel('Business name *').fill(firstName)
@@ -249,6 +262,13 @@ test('local client onboarding keeps two fictional company books separate across 
   await expect(page.getByText(`Company: ${secondName}`)).toBeVisible()
   await page.getByRole('tab', { name: 'Accounts', exact: true }).click()
   await expect(page.getByRole('cell', { name: firstAccount, exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'New account' }).click()
+  await page.getByLabel('Account number').fill(`ONB2${suffix}`)
+  await page.getByLabel('Account name').fill(secondAccount)
+  await page.getByLabel('Account description').fill('Second fictional isolated onboarding test')
+  await page.locator('form').getByLabel('Account type').selectOption('expense')
+  await page.getByRole('button', { name: 'Save account' }).click()
+  await expect(page.getByRole('cell', { name: secondAccount, exact: true })).toBeVisible()
 
   await page.reload()
   await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Accounting Workspace' }).click()
@@ -256,6 +276,8 @@ test('local client onboarding keeps two fictional company books separate across 
   await page.getByLabel('Connected client').selectOption({ label: firstName })
   await page.getByRole('tab', { name: 'Accounts', exact: true }).click()
   await expect(page.getByRole('cell', { name: firstAccount, exact: true })).toBeVisible()
+  await expect(page.getByRole('cell', { name: secondAccount, exact: true })).toHaveCount(0)
+  if (phase === 'before') return
 
   await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Clients' }).click()
   await page.getByLabel('Search clients').fill(secondName)

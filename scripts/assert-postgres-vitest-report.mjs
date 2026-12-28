@@ -25,6 +25,13 @@ if (report.numPendingTests !== 0) {
 
 const testResults = report.testResults ?? []
 const assertions = testResults.flatMap((result) => result.assertionResults ?? [])
+const onboardingSuite = testResults.find((result) =>
+  typeof result?.name === 'string' && result.name.includes('localClientManagement.postgres.test.ts'))
+if (!onboardingSuite?.assertionResults?.some((test) =>
+  test.title === 'persists two isolated client profiles and archives without deleting them' && test.status === 'passed')) {
+  console.error('Required PostgreSQL local client onboarding coverage did not pass.')
+  process.exit(1)
+}
 // The suite path is matched because Vitest JSON shape may vary by reporter/version.
 const authorizedSuite = testResults.find((result) => {
   const name = typeof result?.name === 'string' ? result.name : ''

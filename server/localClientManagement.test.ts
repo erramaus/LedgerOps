@@ -1,7 +1,7 @@
 import express from 'express'
 import request from 'supertest'
 import { randomUUID } from 'node:crypto'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { PostgresCompanyLedgerService } from './companyLedgerService.js'
 import { migrations } from './migrations.js'
 import { localClientManagementMigration } from './localClientManagementMigration.js'
@@ -57,7 +57,7 @@ class TestClientStore implements LocalClientManagementStore {
   }
 }
 
-function appFor(store: LocalClientManagementStore, provisioned: string[] = []) {
+function appFor(store: LocalClientManagementStore, provisioned: string[] = [], failures = 0) {
   const app = express()
   app.use(express.json())
   app.use((req, _res, next) => {
@@ -71,6 +71,7 @@ function appFor(store: LocalClientManagementStore, provisioned: string[] = []) {
   const service: Pick<PostgresCompanyLedgerService, 'provisionPeriods'> = {
     async provisionPeriods(_actor, companyId) {
       provisioned.push(companyId)
+      if (failures-- > 0) throw new Error('fictional setup failure')
       return []
     },
   }
@@ -118,6 +119,26 @@ describe('local client management', () => {
       async provisionPeriods() { return [] },
     }))
     await request(unauthenticated).get('/api/local-ledger/clients').expect(403)
+  })
+
+  it('returns the saved client after setup fails and retries setup without creating another client', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const store = new TestClientStore()
+      const provisioned: string[] = []
+      const app = appFor(store, provisioned, 1)
+      const failed = await request(app).post('/api/local-ledger/clients').send(details).expect(503)
+      expect(failed.body).toMatchObject({
+        code: 'BOOKS_INITIALIZATION_FAILED',
+        client: { name: details.name },
+      })
+      const id = failed.body.client.id as string
+      await request(app).post(`/api/local-ledger/clients/${id}/initialize`).send({}).expect(200)
+      expect(provisioned).toEqual([id, id])
+      expect((await store.list({ firmId, userId })).clients).toHaveLength(1)
+    } finally {
+      log.mockRestore()
+    }
   })
 
   it('saves edits and archives without deleting the client record', async () => {

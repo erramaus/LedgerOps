@@ -325,7 +325,11 @@ export function createLocalClientManagementRouter(
         await initializeBooks(store, service, companyLedgerActorFromSession(request.session), current, client.id, now())
       } catch (error) {
         console.error('[local clients] client saved but books initialization failed; details suppressed.')
-        return void response.status(503).json({ error: 'The client was saved, but books could not be initialized. Retry setup from the client list.', client })
+        return void response.status(503).json({
+          code: 'BOOKS_INITIALIZATION_FAILED',
+          error: 'The client was saved, but books could not be initialized. Retry setup without creating another client.',
+          client,
+        })
       }
       response.status(201).json({ client, booksReady: true })
     } catch (error) { sendError(response, error) }

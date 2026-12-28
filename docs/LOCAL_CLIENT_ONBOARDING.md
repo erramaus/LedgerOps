@@ -61,6 +61,10 @@ unavailable in the wizard; no banking passwords are requested or stored.
 Newly onboarded books start with an empty chart of accounts and do not post
 journal entries.
 
+If client creation succeeds but book setup fails, the client remains saved.
+Use **Retry setup** rather than creating it again. If loading clients fails,
+use **Retry loading clients** after the local service is available.
+
 ## Browser verification
 
 The standard browser suite skips the three connected-service tests, including
@@ -89,3 +93,10 @@ try {
 
 The test retains its fictional clients and accounting history; one client is
 archived. It does not delete records or post journals.
+
+For restart verification in a disposable local workspace, set
+`LEDGEROPS_CONNECTED_E2E_CLIENT_SUFFIX` to a fixed alphanumeric value and
+run the same test with `LEDGEROPS_CONNECTED_E2E_PHASE=before`. Restart the
+workspace, then run it with `LEDGEROPS_CONNECTED_E2E_PHASE=after` and the
+same suffix. These phases leave both fictional clients active and check their
+separate account records before and after the restart.

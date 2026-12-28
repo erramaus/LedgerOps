@@ -62,3 +62,25 @@ describe('PostgreSQL CI report sanitizer', () => {
     }
   })
 })
+
+describe('PostgreSQL onboarding coverage gate', () => {
+  it('rejects a missing or skipped onboarding suite and accepts a passing onboarding assertion', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'ledgerops-coverage-test-'))
+    try {
+      const report = join(directory, 'report.json')
+      const run = (testResults: unknown[]) => {
+        writeFileSync(report, JSON.stringify({ numFailedTests: 0, numPassedTests: 1, numPendingTests: 0, testResults }))
+        return spawnSync(process.execPath, [resolve('scripts', 'assert-postgres-vitest-report.mjs'), report], { encoding: 'utf8' })
+      }
+      const suite = (status: string) => [{
+        name: 'server/localClientManagement.postgres.test.ts',
+        assertionResults: [{ title: 'persists two isolated client profiles and archives without deleting them', status }],
+      }]
+      expect(run([]).stderr).toContain('local client onboarding coverage did not pass')
+      expect(run(suite('pending')).stderr).toContain('local client onboarding coverage did not pass')
+      expect(run(suite('passed')).stderr).toContain('authorized-review suite was not executed')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+})

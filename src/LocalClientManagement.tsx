@@ -4,6 +4,8 @@ import {
   createLocalClient,
   initializeLocalClient,
   listLocalClients,
+  LocalClientCreateUncertainError,
+  LocalClientSetupError,
   updateLocalClient,
   type LocalClient,
   type LocalClientDetails,
@@ -32,6 +34,7 @@ export function LocalClientManagement({ onOpen }: { onOpen: (client: Pick<LocalC
   const [available, setAvailable] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [listFailed, setListFailed] = useState(false)
   const [query, setQuery] = useState('')
   const [showArchived, setShowArchived] = useState(false)
   const [editing, setEditing] = useState<LocalClient | null>(null)
@@ -40,15 +43,21 @@ export function LocalClientManagement({ onOpen }: { onOpen: (client: Pick<LocalC
   const [details, setDetails] = useState<LocalClientDetails>(emptyDetails)
   const [busy, setBusy] = useState(false)
   const [archiving, setArchiving] = useState<LocalClient | null>(null)
+  const [recoveryClient, setRecoveryClient] = useState<LocalClient | null>(null)
 
   const refresh = async () => {
     try {
       const value = await listLocalClients()
+      if (value === null && result !== null) throw new Error('Local PostgreSQL client management is no longer available. Check the local accounting server.')
       setAvailable(value !== null)
       setResult(value)
       setError('')
+      setListFailed(false)
+      return value !== null
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Clients could not be loaded.')
+      setListFailed(true)
+      return false
     } finally {
       setLoading(false)
     }
@@ -101,8 +110,14 @@ export function LocalClientManagement({ onOpen }: { onOpen: (client: Pick<LocalC
       }
     } catch (failure) {
       const message = failure instanceof Error ? failure.message : 'The client could not be saved.'
-      await refresh()
-      setError(message)
+      if (failure instanceof LocalClientSetupError) {
+        setRecoveryClient(failure.client)
+        setDialog(null)
+      } else if (failure instanceof LocalClientCreateUncertainError) {
+        setDialog(null)
+      }
+      const refreshed = await refresh()
+      setError(refreshed ? message : `${message} The client list could not be refreshed; reload it before creating another client.`)
     } finally {
       setBusy(false)
     }
@@ -113,6 +128,7 @@ export function LocalClientManagement({ onOpen }: { onOpen: (client: Pick<LocalC
     setError('')
     try {
       await initializeLocalClient(client.id)
+      setRecoveryClient(null)
       onOpen(client)
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Client books could not be opened.')
@@ -137,6 +153,10 @@ export function LocalClientManagement({ onOpen }: { onOpen: (client: Pick<LocalC
   }
 
   if (loading) return <section className="local-clients panel" aria-label="Connected PostgreSQL clients"><p role="status">Checking connected PostgreSQL clients...</p></section>
+  if (!available && error) return <section className="local-clients panel" aria-label="Connected PostgreSQL clients">
+    <p className="inline-error" role="alert">{error}</p>
+    <button type="button" className="secondary-button" onClick={() => void refresh()}>Retry loading clients</button>
+  </section>
   if (!available) return null
 
   return (
@@ -154,6 +174,11 @@ export function LocalClientManagement({ onOpen }: { onOpen: (client: Pick<LocalC
         ? <p className="inline-notice" role="status">Client onboarding is not enabled for this existing local database. To preserve its immutable account type and data, use a fresh local Bookkeeper workspace for multi-client setup.</p>
         : result.accountType !== 'bookkeeper' && <p className="inline-notice" role="status">This existing Business workspace allows one active company. Its account type is immutable; multi-client setup requires a fresh local Bookkeeper workspace.</p>}
       {error && <p className="inline-error" role="alert">{error}</p>}
+      {listFailed && <button type="button" className="secondary-button" disabled={busy} onClick={() => void refresh()}>Retry loading clients</button>}
+      {recoveryClient && <div className="inline-notice">
+        <p>Setup is incomplete for {recoveryClient.name}.</p>
+        <button type="button" className="secondary-button" disabled={busy} onClick={() => void openBooks(recoveryClient)}>Retry setup</button>
+      </div>}
       <div className="local-client-toolbar">
         <label>Search clients
           <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Business, contact, or email" />

@@ -23,6 +23,14 @@ export class LocalClientApiError extends Error {
   }
 }
 
+export class LocalClientSetupError extends Error {
+  constructor(message: string, readonly client: LocalClient) {
+    super(message)
+  }
+}
+
+export class LocalClientCreateUncertainError extends Error {}
+
 const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 const text = (value: unknown): value is string => typeof value === 'string'
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -41,7 +49,10 @@ async function request(path: string, init?: RequestInit) {
   try { body = await response.json() } catch { throw new Error('The local server returned an invalid response.') }
   if (!response.ok) {
     const message = object(body) && text(body.error) ? body.error : 'Local client management failed.'
-    throw new Error(message)
+    if (response.status === 503 && object(body) && body.code === 'BOOKS_INITIALIZATION_FAILED' && validClient(body.client)) {
+      throw new LocalClientSetupError(message, body.client)
+    }
+    throw new LocalClientApiError(response.status, message)
   }
   return body
 }
@@ -77,9 +88,15 @@ export async function listLocalClients(): Promise<LocalClientList | null> {
 }
 
 export async function createLocalClient(details: LocalClientDetails) {
-  const body = await request('/api/local-ledger/clients', json('POST', details))
+  let body: unknown
+  try {
+    body = await request('/api/local-ledger/clients', json('POST', details))
+  } catch (error) {
+    if (error instanceof LocalClientSetupError || (error instanceof LocalClientApiError && error.status < 500)) throw error
+    throw new LocalClientCreateUncertainError('The save result could not be confirmed. Check the client list before trying to create this client again.')
+  }
   if (!object(body) || !validClient(body.client) || body.booksReady !== true) {
-    throw new Error(object(body) && text(body.error) ? body.error : 'The client books were not initialized.')
+    throw new LocalClientCreateUncertainError('The save result could not be confirmed. Check the client list before trying to create this client again.')
   }
   return body.client
 }

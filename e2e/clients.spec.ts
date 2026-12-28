@@ -16,6 +16,97 @@ async function start(page: Page, accountType: 'bookkeeper' | 'business' = 'bookk
 }
 
 test.describe('Clients tab usability', () => {
+  test('shows an initial client-loading error and retries', async ({ page }) => {
+    await start(page)
+    let attempts = 0
+    let serviceAvailable = false
+    await page.route('**/api/local-ledger/clients', (route) => {
+      attempts++
+      return !serviceAvailable
+        ? route.fulfill({ status: 503, json: { error: 'Fictional client service unavailable.' } })
+        : route.fulfill({ json: { accountType: 'bookkeeper', clients: [] } })
+    })
+    await page.reload()
+    await nav(page, /Clients/).click()
+    await expect(page.getByRole('alert')).toContainText('Fictional client service unavailable.')
+    serviceAvailable = true
+    const previousAttempts = attempts
+    await page.getByRole('button', { name: 'Retry loading clients' }).click()
+    await expect(page.getByRole('button', { name: /Add Client/ })).toBeEnabled()
+    expect(attempts).toBeGreaterThan(previousAttempts)
+  })
+
+  test('recovers a saved client after setup fails without creating it again', async ({ page }) => {
+    await start(page)
+    const client = {
+      id: 'c0ffee00-0000-4000-8000-000000000001', firmId: 'c0ffee00-0000-4000-8000-000000000002',
+      name: 'Recovery Client', contactName: '', email: '', phone: '', businessType: '', notes: '',
+      accountingSoftware: 'none', archived: false, version: 1,
+    }
+    let created = false
+    let createAttempts = 0
+    let setupAttempts = 0
+    let listAvailable = true
+    await page.route('**/api/local-ledger/clients', (route) => {
+      if (route.request().method() === 'POST') {
+        createAttempts++
+        created = true
+        listAvailable = false
+        return route.fulfill({ status: 503, json: {
+          code: 'BOOKS_INITIALIZATION_FAILED', error: 'The client was saved, but books could not be initialized.', client,
+        } })
+      }
+      if (!listAvailable) return route.fulfill({ status: 404 })
+      return route.fulfill({ json: { accountType: 'bookkeeper', clients: created ? [client] : [] } })
+    })
+    await page.route(`**/api/local-ledger/clients/${client.id}/initialize`, (route) => {
+      setupAttempts++
+      return route.fulfill({ json: { booksReady: true } })
+    })
+    await page.getByRole('button', { name: /Add Client/ }).click()
+    await page.getByLabel('Business name').fill(client.name)
+    await page.getByRole('button', { name: 'Continue' }).click()
+    await page.getByRole('button', { name: 'Continue' }).click()
+    await page.getByRole('button', { name: 'Skip for now' }).click()
+    await page.getByRole('button', { name: 'Save Client & Open Books' }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByRole('alert')).toContainText('The client was saved')
+    await expect(page.getByRole('alert')).toContainText('client list could not be refreshed')
+    await expect(page.getByText('Setup is incomplete for Recovery Client.')).toBeVisible()
+    listAvailable = true
+    await page.getByRole('button', { name: 'Retry loading clients' }).click()
+    await expect(page.locator('.local-client-card').filter({ hasText: client.name })).toBeVisible()
+    await page.getByRole('button', { name: 'Retry setup' }).click()
+    await expect.poll(() => setupAttempts).toBe(1)
+    expect(createAttempts).toBe(1)
+  })
+
+  test('checks the client list after an uncertain save instead of offering an immediate duplicate', async ({ page }) => {
+    await start(page)
+    const client = {
+      id: 'c0ffee00-0000-4000-8000-000000000003', firmId: 'c0ffee00-0000-4000-8000-000000000002',
+      name: 'Uncertain Client', contactName: '', email: '', phone: '', businessType: '', notes: '',
+      accountingSoftware: 'none', archived: false, version: 1,
+    }
+    let saved = false
+    await page.route('**/api/local-ledger/clients', (route) => {
+      if (route.request().method() === 'POST') {
+        saved = true
+        return route.abort('failed')
+      }
+      return route.fulfill({ json: { accountType: 'bookkeeper', clients: saved ? [client] : [] } })
+    })
+    await page.getByRole('button', { name: /Add Client/ }).click()
+    await page.getByLabel('Business name').fill(client.name)
+    await page.getByRole('button', { name: 'Continue' }).click()
+    await page.getByRole('button', { name: 'Continue' }).click()
+    await page.getByRole('button', { name: 'Skip for now' }).click()
+    await page.getByRole('button', { name: 'Save Client & Open Books' }).click()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByRole('alert')).toContainText('Check the client list')
+    await expect(page.locator('.local-client-card').filter({ hasText: client.name })).toBeVisible()
+  })
+
   test('shows five demo cards and opens the Bookkeeper client setup wizard', async ({ page }) => {
     await start(page)
     await expect(page.locator('article.full-client-card')).toHaveCount(5)
