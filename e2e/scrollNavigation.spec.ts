@@ -189,6 +189,18 @@ test('reconciliation steps open at the top and return to the account list positi
   await expect.poll(async () => Math.abs((await scrollY(page)) - before)).toBeLessThanOrEqual(2)
 })
 
+test('choosing a Month End client opens the checklist at the top', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 420 })
+  await open(page)
+  await nav(page, 'Month End').click()
+  const choice = page.getByRole('button', { name: 'Open Month End for Acme Consulting' })
+  await choice.scrollIntoViewIfNeeded()
+  await expect.poll(() => scrollY(page)).toBeGreaterThan(50)
+  await choice.click()
+  await expect(page.getByTestId('month-summary')).toBeVisible()
+  await expect.poll(() => scrollY(page)).toBe(0)
+})
+
 test('mobile reconciliation status does not remain hidden behind the sticky navigation', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 640 })
   await open(page)

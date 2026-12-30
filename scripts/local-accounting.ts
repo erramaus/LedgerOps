@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { mkdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import path from 'node:path'
@@ -9,6 +9,11 @@ import { localAccountingMigration } from '../server/localAccountingMigration.js'
 import { localJournalMigration } from '../server/localJournalMigration.js'
 import { localJournalAuditMigration } from '../server/localJournalAuditMigration.js'
 import { localClientManagementMigration } from '../server/localClientManagementMigration.js'
+import { localQuickBooksMigration } from '../server/localQuickBooksMigration.js'
+import { localQuickBooksReviewMigration } from '../server/localQuickBooksReviewMigration.js'
+import { localQuickBooksHistoryMigration } from '../server/localQuickBooksHistoryMigration.js'
+import { localStatementImportMigration } from '../server/localStatementImportMigration.js'
+import { localQuickBooksConfig, localQuickBooksKeyVerifier } from '../server/localQuickBooks.js'
 import { COMPANY_LEDGER_CONTEXT_SETTING, createCompanyLedgerContextToken } from '../server/companyLedgerContext.js'
 import { bookkeeperDatabaseAction, localWorkspace, localWorkspaceDatabase, localWorkspaceDirectory } from './local-workspace-target.js'
 
@@ -184,9 +189,38 @@ async function provisionDatabase(value: Settings, settingsCreated: boolean) {
     if (value.managementRole && existingFirm.rowCount && !onboardingSchema.rowCount) {
       throw new LocalSetupError('This local database is already initialized without client onboarding. Refusing to modify its existing schema or account type.')
     }
+    if (process.env.LEDGEROPS_LOCAL_QUICKBOOKS === 'true' && (!value.managementRole || !value.managementRolePassword)) {
+      throw new LocalSetupError('Local QuickBooks requires an existing restricted client-management role.')
+    }
     try {
       const localMigrations = [...migrations, localAccountingMigration, localJournalMigration, localJournalAuditMigration]
       if (onboardingSchema.rowCount || (!existingFirm.rowCount && value.managementRole)) localMigrations.push(localClientManagementMigration)
+      const history = await admin.query<{ present: boolean }>("SELECT to_regclass('ledgerops_schema_migrations') IS NOT NULL AS present")
+      const previouslyEnabled = history.rows[0]?.present
+        ? Boolean((await admin.query('SELECT 1 FROM ledgerops_schema_migrations WHERE version=17')).rowCount)
+        : false
+      if (previouslyEnabled || process.env.LEDGEROPS_LOCAL_QUICKBOOKS === 'true') {
+        if (localMigrations.length !== 16) throw new LocalSetupError('Local QuickBooks requires client onboarding in this workspace.')
+        localMigrations.push(localQuickBooksMigration)
+      }
+      const reviewPreviouslyEnabled = history.rows[0]?.present
+        ? Boolean((await admin.query('SELECT 1 FROM ledgerops_schema_migrations WHERE version=18')).rowCount)
+        : false
+      if (reviewPreviouslyEnabled || process.env.LEDGEROPS_LOCAL_QUICKBOOKS === 'true') {
+        localMigrations.push(localQuickBooksReviewMigration)
+      }
+      const historyPreviouslyEnabled = history.rows[0]?.present
+        ? Boolean((await admin.query('SELECT 1 FROM ledgerops_schema_migrations WHERE version=19')).rowCount)
+        : false
+      if (historyPreviouslyEnabled || process.env.LEDGEROPS_LOCAL_QUICKBOOKS === 'true') {
+        localMigrations.push(localQuickBooksHistoryMigration)
+      }
+      const statementPreviouslyEnabled = history.rows[0]?.present
+        ? Boolean((await admin.query('SELECT 1 FROM ledgerops_schema_migrations WHERE version=20')).rowCount)
+        : false
+      if (statementPreviouslyEnabled || process.env.LEDGEROPS_LOCAL_QUICKBOOKS === 'true') {
+        localMigrations.push(localStatementImportMigration)
+      }
       await runMigrations(admin, localMigrations)
     } catch (error) {
       if (error && typeof error === 'object' && 'code' in error && error.code === '23505'
@@ -284,6 +318,29 @@ async function provisionDatabase(value: Settings, settingsCreated: boolean) {
             VALUES($1,$2,$3,'period',$4,$5,'period.create',NULL,1)`,
           [randomUUID(), value.firmId, value.companyId, period, value.userId])
         }
+      }
+      if (process.env.LEDGEROPS_LOCAL_QUICKBOOKS === 'true') {
+        const verifier = localQuickBooksKeyVerifier(Buffer.from(value.contextSecret, 'hex'))
+        await client.query(`INSERT INTO ledgerops_local_quickbooks_configuration(singleton,realm_key_verifier)
+          VALUES(true,$1) ON CONFLICT(singleton) DO NOTHING`, [verifier])
+        const existing = await client.query<{ realm_key_verifier: Buffer }>(
+          'SELECT realm_key_verifier FROM ledgerops_local_quickbooks_configuration WHERE singleton=true')
+        const stored = existing.rows[0]?.realm_key_verifier
+        if (!Buffer.isBuffer(stored) || stored.length !== verifier.length) {
+          throw new LocalSetupError('The local QuickBooks key binding is invalid. No configuration was changed.')
+        }
+        if (!timingSafeEqual(stored, verifier)) {
+          const connections = await client.query('SELECT 1 FROM ledgerops_local_quickbooks_connections LIMIT 1')
+          if (connections.rowCount) throw new LocalSetupError('Local QuickBooks uses a different workspace key. Disconnect and remove its connections before changing keys.')
+          await client.query('UPDATE ledgerops_local_quickbooks_configuration SET realm_key_verifier=$1 WHERE singleton=true', [verifier])
+        }
+        await client.query(`GRANT SELECT ON ledgerops_local_quickbooks_configuration TO ${role}`)
+        await client.query(`GRANT SELECT, INSERT, DELETE ON ledgerops_local_quickbooks_connections TO ${role}`)
+        await client.query(`GRANT UPDATE (protected_tokens) ON ledgerops_local_quickbooks_connections TO ${role}`)
+        await client.query(`GRANT SELECT, INSERT ON ledgerops_local_quickbooks_review_drafts TO ${role}`)
+        await client.query(`GRANT UPDATE (statement_date, statement_balance, checked, version) ON ledgerops_local_quickbooks_review_drafts TO ${role}`)
+        await client.query(`GRANT SELECT, INSERT ON ledgerops_local_qb_reconciliation_history, ledgerops_local_qb_review_history TO ${role}`)
+        await client.query(`GRANT SELECT, INSERT ON ledgerops_local_statement_imports, ledgerops_local_statement_matches TO ${role}`)
       }
       await client.query(`GRANT INSERT ON company_ledger_accounts TO ${role}`)
       await client.query(`GRANT SELECT ON ledgerops_local_system_accounts TO ${role}`)
@@ -398,6 +455,14 @@ async function main() {
   localDocker()
   if (process.env.NODE_ENV === 'production' || ['CI', 'GITHUB_ACTIONS', 'RENDER', 'RENDER_SERVICE_ID', 'RENDER_EXTERNAL_URL'].some((name) => process.env[name])
     || process.env.DATABASE_URL) throw new LocalSetupError('Use a fresh development terminal without DATABASE_URL or deployment variables.')
+  if (process.env.LEDGEROPS_LOCAL_QUICKBOOKS && process.env.LEDGEROPS_LOCAL_QUICKBOOKS !== 'true') {
+    throw new LocalSetupError('Set LEDGEROPS_LOCAL_QUICKBOOKS to true to explicitly enable the local Sandbox, or leave it unset.')
+  }
+  if (process.env.LEDGEROPS_LOCAL_QUICKBOOKS === 'true') {
+    try { localQuickBooksConfig(process.env) } catch {
+      throw new LocalSetupError('Local QuickBooks requires Sandbox credentials and the exact localhost callback URI.')
+    }
+  }
   await assertFree(3001)
   await assertFree(5173)
   if (workspace === 'bookkeeper') {
@@ -444,7 +509,10 @@ async function main() {
   let stopping = false
   let restarting = false
   let backend: ReturnType<typeof spawn>
-  const frontend = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '5173', '--strictPort'], { env: environment, stdio: 'inherit' })
+  const frontendEnvironment = { ...environment }
+  delete frontendEnvironment.QUICKBOOKS_CLIENT_ID
+  delete frontendEnvironment.QUICKBOOKS_CLIENT_SECRET
+  const frontend = spawn(process.execPath, ['node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '5173', '--strictPort'], { env: frontendEnvironment, stdio: 'inherit' })
   const startBackend = () => {
     backend = spawn(process.execPath, ['--import', 'tsx', 'server/localAccountingServer.ts'], { env: environment, stdio: 'inherit' })
     backend.on('exit', (code) => {

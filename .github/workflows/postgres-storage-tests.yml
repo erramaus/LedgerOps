@@ -10,6 +10,7 @@ on:
       - "src/services/apiClient.ts"
       - "src/services/localClientApi.ts"
       - "src/LocalClientManagement.tsx"
+      - "src/LocalQuickBooksPanel.tsx"
       - "test-support/**"
       - "shared/**"
       - "scripts/**"
@@ -28,6 +29,7 @@ on:
       - "src/services/apiClient.ts"
       - "src/services/localClientApi.ts"
       - "src/LocalClientManagement.tsx"
+      - "src/LocalQuickBooksPanel.tsx"
       - "test-support/**"
       - "shared/**"
       - "scripts/**"
@@ -79,7 +81,7 @@ jobs:
         id: postgres_tests
         env:
           POSTGRES_TEST_REPORT: ${{ runner.temp }}/ledgerops-postgres-storage.json
-        run: npx vitest run server/storageContract.test.ts server/migrations.test.ts server/migrationDiagnostic.test.ts server/postgresReportSanitizer.test.ts server/reviewDecisionStore.test.ts server/reviewDecisions.test.ts server/automationRuleStore.test.ts server/automationRules.test.ts server/clientRequestStore.test.ts server/clientRequests.test.ts server/firmStore.test.ts server/ownerMembership.test.ts server/provisionOwner.test.ts server/firmClientRequestStore.test.ts server/firmClientRequests.test.ts server/companyManagement.test.ts server/companyReviewDecisionStore.test.ts server/companyReviewDecisionActor.test.ts server/companyLedgerPostgres.test.ts server/companyLedgerService.test.ts server/companyLedgerDatabase.test.ts server/companyLedgerContext.test.ts server/companyLedgerApi.test.ts server/localClientManagement.postgres.test.ts shared/firmClientRequests.test.ts test-support/postgresAuthorizedReviewStore.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile.json "$POSTGRES_TEST_REPORT"
+        run: npx vitest run server/storageContract.test.ts server/migrations.test.ts server/migrationDiagnostic.test.ts server/postgresReportSanitizer.test.ts server/reviewDecisionStore.test.ts server/reviewDecisions.test.ts server/automationRuleStore.test.ts server/automationRules.test.ts server/clientRequestStore.test.ts server/clientRequests.test.ts server/firmStore.test.ts server/ownerMembership.test.ts server/provisionOwner.test.ts server/firmClientRequestStore.test.ts server/firmClientRequests.test.ts server/companyManagement.test.ts server/companyReviewDecisionStore.test.ts server/companyReviewDecisionActor.test.ts server/companyLedgerPostgres.test.ts server/companyLedgerService.test.ts server/companyLedgerDatabase.test.ts server/companyLedgerContext.test.ts server/companyLedgerApi.test.ts server/localClientManagement.postgres.test.ts server/localQuickBooks.postgres.test.ts shared/firmClientRequests.test.ts test-support/postgresAuthorizedReviewStore.test.ts --no-file-parallelism --reporter=default --reporter=json --outputFile.json "$POSTGRES_TEST_REPORT"
 
       - name: Reject skipped or missing PostgreSQL coverage
         if: ${{ !cancelled() && steps.postgres_tests.outcome != 'skipped' }}
@@ -110,3 +112,14 @@ jobs:
           SAFE_POSTGRES_TEST_REPORT: ${{ runner.temp }}/ledgerops-postgres-storage-safe.json
         if: always()
         run: rm -f "$POSTGRES_TEST_REPORT" "$SAFE_POSTGRES_TEST_REPORT"
+
+  windows-token-protection:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - run: npx.cmd vitest run server/localQuickBooksTokenProtection.test.ts test-support/localSandboxLoopback.test.ts

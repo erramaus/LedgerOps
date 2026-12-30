@@ -37,6 +37,128 @@ test.describe('All clients work queue', () => {
     expect(await overdueRows(page).count()).toBe(bills)
   })
 
+  test.describe('Client overview consistency', () => {
+    const card = (page: Page, name: string) => page.locator('article.full-client-card').filter({ hasText: name })
+    const progress = (page: Page, name: string) => card(page, name).locator('.client-card-progress strong')
+
+    test('month-end progress matches the selected client checklist across periods', async ({ page }) => {
+      const { reconciliations, monthEnd } = await mockApp(page)
+      reconciliations.seedDemo()
+      await monthEnd.seedDemo()
+      await page.goto('./')
+      await nav(page, /Clients/).click()
+      await expect(progress(page, 'ABC Plumbing')).toHaveText(/^\d+%$/)
+      const august = await progress(page, 'ABC Plumbing').innerText()
+      await nav(page, /Month End/).click()
+      await expect(page.getByTestId('month-end-client-gate')).toBeVisible()
+      await page.getByRole('button', { name: 'Open Month End for ABC Plumbing' }).click()
+      await expect(page.getByRole('progressbar', { name: 'Month-end progress' })).toHaveAttribute('aria-valuenow', august.replace('%', ''))
+
+      await page.getByRole('group', { name: 'Accounting period' }).first().getByLabel('Month').selectOption('7')
+      await expect(page.getByTestId('month-summary')).toContainText('checks complete')
+      const july = await page.getByRole('progressbar', { name: 'Month-end progress' }).getAttribute('aria-valuenow')
+      await nav(page, /Clients/).click()
+      await expect(progress(page, 'ABC Plumbing')).toHaveText(`${july}%`)
+      await page.locator('label.client-switcher select').selectOption({ label: 'All clients' })
+      await expect(progress(page, 'Smith Construction')).toHaveText(/^\d+%$/)
+      const smith = await progress(page, 'Smith Construction').innerText()
+      await nav(page, /Month End/).click()
+      await page.getByRole('button', { name: 'Open Month End for Smith Construction' }).click()
+      await expect(page.getByRole('progressbar', { name: 'Month-end progress' })).toHaveAttribute('aria-valuenow', smith.replace('%', ''))
+      await nav(page, /Clients/).click()
+      await expect(progress(page, 'ABC Plumbing')).toHaveText('Not available')
+    })
+
+    test('client reconciliation counts match Reconcile and reflect saved changes', async ({ page }) => {
+      const { reconciliations } = await mockApp(page)
+      reconciliations.seedDemo()
+      const july = [...reconciliations.records.values()].find((record) => record.clientId === 'abc-plumbing' && record.periodEnd === '2026-07-31')!
+      const august = { ...july, id: july.id.replace('2026-07-31', '2026-08-31'), periodEnd: '2026-08-31', statementDate: '2026-08-31', status: 'completed' }
+      reconciliations.records.set(august.id, august)
+      await page.goto('./')
+      const verify = async (completed: number) => {
+        await nav(page, /Clients/).click()
+        const link = card(page, 'ABC Plumbing').locator('.reconcile-link')
+        await expect(link).toContainText(`Completed: ${completed}`)
+        const text = await link.innerText()
+        await nav(page, /Reconcile/).click()
+        const details = page.getByTestId('recon-client-card').filter({ hasText: 'ABC Plumbing' }).locator('.account-card-details')
+        await expect(details).toContainText('Completed')
+        for (const status of ['Completed', 'In progress', 'Blocked', 'Not started']) {
+          const count = await details.locator('span').filter({ has: page.locator('small', { hasText: status }) }).locator('strong').innerText()
+          expect(text).toContain(`${status}: ${count}`)
+        }
+      }
+      await verify(1)
+      reconciliations.records.set(august.id, { ...august, status: 'draft', completedAt: undefined, completedBy: undefined, history: [{ at: '2026-10-14T10:00:00.000Z', action: 'reopened', reason: 'Corrected statement' }] })
+      await verify(0)
+    })
+
+    test('All clients descriptions do not claim the pages belong to ABC Plumbing', async ({ page }) => {
+      await openWorkspace(page)
+      for (const tab of [/Receivables/, /Payables/, /Client Requests/]) {
+        await nav(page, tab).click()
+        const description = page.locator('.page-content .welcome-row p').first()
+        await expect(description).toContainText('All clients')
+        await expect(description).not.toContainText('ABC Plumbing')
+      }
+      await page.locator('label.client-switcher select').selectOption({ label: 'ABC Plumbing' })
+      for (const tab of [/Receivables/, /Payables/, /Client Requests/]) {
+        await nav(page, tab).click()
+        await expect(page.locator('.page-content .welcome-row p').first()).toContainText('ABC Plumbing')
+      }
+    })
+
+    test('Month End requires an explicit client and retains the chosen period', async ({ page }) => {
+      await openWorkspace(page)
+      await nav(page, /Reconcile/).click()
+      await page.getByRole('group', { name: 'Accounting period' }).first().getByLabel('Month').selectOption('7')
+      await nav(page, /Month End/).click()
+      await expect(page.getByTestId('month-end-client-gate')).toBeVisible()
+      await expect(page.getByTestId('month-summary')).toHaveCount(0)
+      await expect(page.locator('label.client-switcher select option:checked')).toHaveText('All clients')
+      await page.getByRole('button', { name: 'Open Month End for Smith Construction' }).click()
+      await expect(page.locator('label.client-switcher select option:checked')).toHaveText('Smith Construction')
+      await expect(page.getByTestId('month-summary')).toBeVisible()
+      await expect(page.locator('.month-end-hero')).toContainText('JULY 2026')
+    })
+
+    test('failed saved reconciliation reads do not show fabricated progress or statuses', async ({ page }) => {
+      await mockApp(page)
+      await page.route(/\/api\/reconciliations\?/, (route) => route.fulfill({ status: 503, json: { error: 'Reconciliations unavailable' } }))
+      await page.goto('./')
+      await nav(page, /Clients/).click()
+      await expect(card(page, 'ABC Plumbing').locator('.reconcile-link')).toContainText('Not available')
+      await expect(progress(page, 'ABC Plumbing')).toHaveText('Not available')
+      await expect(page.getByRole('alert')).toContainText('could not be loaded')
+      await nav(page, /Reconcile/).click()
+      const abc = page.getByTestId('recon-client-card').filter({ hasText: 'ABC Plumbing' })
+      await expect(abc).toContainText('Status not available')
+      await expect(abc).not.toContainText('Not started')
+      await abc.getByRole('button', { name: 'Open reconciliations for ABC Plumbing' }).click()
+      await expect(page.getByTestId('period-status').first()).toContainText('Not available')
+    })
+
+    test('unavailable accounting data blocks month-end progress until a successful retry', async ({ page }) => {
+      await mockApp(page)
+      let fail = true
+      await page.route(/\/api\/demo-journals\?/, (route) => fail
+        ? route.fulfill({ status: 503, json: { error: 'Journals unavailable' } })
+        : route.fallback())
+      await page.goto('./')
+      await nav(page, /Clients/).click()
+      await expect(page.getByRole('alert')).toContainText('could not be loaded')
+      await expect(progress(page, 'ABC Plumbing')).toHaveText('Not available')
+      await nav(page, /Month End/).click()
+      await page.getByRole('button', { name: 'Open Month End for ABC Plumbing' }).click()
+      await expect(page.getByRole('alert')).toContainText('Journals unavailable')
+      await expect(page.getByTestId('month-summary')).toHaveCount(0)
+      fail = false
+      await page.getByRole('button', { name: 'Retry' }).click()
+      await expect(page.getByTestId('month-summary')).toBeVisible()
+    })
+  })
+
   test('the Inbox lists tasks from every company and each row names its owner', async ({ page }) => {
     await openWorkspace(page)
     await nav(page, /Inbox/).click()

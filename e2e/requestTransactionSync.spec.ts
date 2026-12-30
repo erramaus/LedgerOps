@@ -58,6 +58,7 @@ test('blocks transaction and Month End views on request errors and recovers on r
   fake.failLoads = true
   await mockApp(page, { clientRequests: fake })
   await page.goto('./')
+  await page.locator('label.client-switcher select').selectOption({ label: 'ABC Plumbing' })
   await nav(page, 'Transactions').click()
   await expect(page.getByRole('alert')).toContainText('Client request server unavailable')
   await expect(page.locator('.transaction-row')).toHaveCount(0)
@@ -72,6 +73,7 @@ test('blocks transaction and Month End views on request errors and recovers on r
 test('hides stale Month End checks and actions until a changed period is reloaded', async ({ page }) => {
   await mockApp(page)
   await page.goto('./')
+  await page.locator('label.client-switcher select').selectOption({ label: 'ABC Plumbing' })
   await nav(page, 'Month End').click()
   await expect(page.getByTestId('month-summary')).toBeVisible()
   let release = () => {}

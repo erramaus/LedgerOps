@@ -70,3 +70,12 @@ Step 4D adds a disconnected authenticated PostgreSQL review-decision adapter
 and migration 008. It uses server-session owner identity plus locked firm and
 company membership checks, but has no route integration or trusted source
 evidence importer yet. It does not enable desktop/offline access.
+
+Step 4F adds a pure shared-semantics evidence contract in
+`server/companyReviewEvidence.ts`: cloud and a future offline adapter can use
+the same canonical finding IDs, source versions and SHA-256 fingerprint rules.
+It is not connected to the PostgreSQL decision adapter and is not an
+authorization mechanism. No authoritative firm-owned accounting source or
+trusted offline source store currently supplies snapshots, so evidence
+freshness is not yet verified transactionally and no real or offline review
+decision may rely on it.

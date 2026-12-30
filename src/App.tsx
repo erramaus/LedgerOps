@@ -27,7 +27,6 @@ import {
   QUICKBOOKS_CLIENT_ID,
   buildReviewTasks,
   buildWorkTasks,
-  buildSummaryTasks,
   countByClient,
   filterTasks,
   isReviewTask,
@@ -38,7 +37,6 @@ import {
   taskStatuses,
   taskTypes,
   type ClientRecords,
-  monthEndPercent,
   type TaskPriority,
   type TaskStatus,
   type TaskType,
@@ -139,6 +137,7 @@ import { ReconcileClientPicker, ReconcileWorkspace, type ReconAccount } from "./
 import { AccountantTools } from "./AccountantTools";
 import { AccountingWorkspaceSelector } from "./AccountingWorkspaceSelector";
 import { LocalClientManagement } from "./LocalClientManagement";
+import { isLocalQuickBooksView, LocalClientScopeSelector, LocalQuickBooksWorkspace } from "./LocalQuickBooksWorkspace";
 import { demoReconSources } from "./data/demoReconciliation";
 import { DEMO_RECONCILIATION_ACCOUNTS, demoEarlierRegister } from "../shared/demoBooks";
 import { ADDITIONAL_DEMO_CLIENT_IDS, getAdditionalDemoCompany } from "../shared/demoCompanyBooks";
@@ -168,8 +167,7 @@ import {
 import { demoWorkpaperService } from "./services/demoWorkpaperService";
 import type { EntryTools } from "./MissingTransaction";
 import { DocumentPaymentActions } from "./DocumentPaymentActions";
-import { companyBills, companyClient, companyInvoices, companyLedgerRegister, companyMonthEndItems, companyReconciliationAccounts, companyReconSources, companyRequests, companyTransactions } from "./services/demoCompanyData";
-import type { MonthEndItem } from "./data/demoData";
+import { companyBills, companyClient, companyInvoices, companyLedgerRegister, companyReconciliationAccounts, companyReconSources, companyRequests, companyTransactions } from "./services/demoCompanyData";
 import { unusualAmountsByClient } from "./services/unusualAmounts";
 import { MonthEnd } from "./MonthEnd";
 import { PeriodPicker } from "./PeriodPicker";
@@ -177,6 +175,7 @@ import { Reports } from "./Reports";
 import { useMonthEnd } from "./useMonthEnd";
 import { loadedDemoClientIds, useClientsMonthEnd, type ClientMonthEndContext } from "./useClientsMonthEnd";
 import { toMonthEndItems } from "./services/monthEndData";
+import { summarizePeriod } from "./services/reconStatus";
 import { summarizeOpenItems } from "./services/openItems";
 import { agingFilters, emptyReceivableFilters, filterCounts, filterRows, formatLongDate, hasActiveFilters, invoiceDue, isOverdue, paymentFilters, paymentStatus, type AgingFilter, type ReceivableFilters, type ReceivableRow } from "./services/receivablesView";
 import { billDue, billFilterCounts, billPaymentFilters, dueFilters, emptyBillFilters, filterBills, hasActiveBillFilters, isDueSoon, needsReview as billNeedsReview, reviewFilters, type BillFilters, type BillRow, type DueFilter } from "./services/payablesView";
@@ -253,6 +252,12 @@ function clientDocumentsFor(clientId: string, clientName: string) {
 const detailViews: View[] = ["Transactions", "Reconcile", "Receivables", "Payables", "Reports", "Month End", "Client Requests"];
 const scopeViews: View[] = ["Dashboard", "Clients", "Inbox", "Bookkeeping Review"];
 const NOT_AVAILABLE = "Not available";
+
+function demoReconciliationAccountIds(clientId: string): string[] {
+  return clientId === demoClient.id
+    ? demoReconSources.map((item) => item.id)
+    : getAdditionalDemoCompany(clientId)?.reconciliationAccounts.map((account) => account.id) ?? [];
+}
 
 const ClientNameContext = createContext("");
 function ClientName({ upper }: { upper?: boolean }) {
@@ -464,6 +469,16 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
     return () => { reviewDecisionLoadGeneration.current += 1; };
   }, [loadReviewDecisions, reviewSource]);
 
+  const [demoBooksReload, setDemoBooksReload] = useState(0);
+  const demoBooksKey = useMemo(() => ({}), [selectedClient?.id, appDataSource, demoResetRevision, demoBooksReload]);
+  const [demoBookLoads, setDemoBookLoads] = useState<Partial<Record<"entries" | "journals" | "payments", { key: object; error: string | null }>>>({});
+  const finishDemoBookLoad = (kind: "entries" | "journals" | "payments", error: string | null) =>
+    setDemoBookLoads((current) => ({ ...current, [kind]: { key: demoBooksKey, error } }));
+  const currentBookLoads = (["entries", "journals", "payments"] as const).map((kind) =>
+    demoBookLoads[kind]?.key === demoBooksKey ? demoBookLoads[kind] : undefined);
+  const demoBooksReady = currentBookLoads.every((load) => load && !load.error);
+  const demoBooksError = currentBookLoads.find((load) => load?.error)?.error ?? null;
+
   // Transactions entered by hand in Demo Mode. The ref always holds the latest list so a reload right after a save sees it.
   const [demoEntries, setDemoEntries] = useState<DemoEntryRecord[]>([]);
   const [entriesError, setEntriesError] = useState<string | null>(null);
@@ -478,8 +493,8 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
     const generation = ++entryLoadGeneration.current;
     entriesRef.current = [];
     setDemoEntries([]);
-    Promise.all(loadedDemoClientIds(selectedClient?.id, appDataSource).map((id) => demoEntryService.list(id))).then((lists) => { const records = lists.flat(); if (generation === entryLoadGeneration.current) { entriesRef.current = records; setDemoEntries(records); setEntriesError(null); } }, (error: unknown) => { if (generation === entryLoadGeneration.current) setEntriesError(error instanceof Error ? error.message : "Unknown error."); });
-  }, [selectedClient?.id, appDataSource, demoResetRevision]);
+    Promise.all(loadedDemoClientIds(selectedClient?.id, appDataSource).map((id) => demoEntryService.list(id))).then((lists) => { const records = lists.flat(); if (generation === entryLoadGeneration.current) { entriesRef.current = records; setDemoEntries(records); setEntriesError(null); finishDemoBookLoad("entries", null); } }, (error: unknown) => { if (generation === entryLoadGeneration.current) { const message = error instanceof Error ? error.message : "Entries could not be loaded."; setEntriesError(message); finishDemoBookLoad("entries", message); } });
+  }, [selectedClient?.id, appDataSource, demoResetRevision, demoBooksReload]);
   const [journalRecords, setJournalRecords] = useState<DemoJournalRecord[]>([]);
   const journalsRef = useRef<DemoJournalRecord[]>([]);
   const journalLoadGeneration = useRef(0);
@@ -492,9 +507,10 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
       if (generation === journalLoadGeneration.current) {
         journalsRef.current = records;
         setJournalRecords(records);
+        finishDemoBookLoad("journals", null);
       }
-    }, () => undefined);
-  }, [selectedClient?.id, appDataSource, demoResetRevision]);
+    }, (error: unknown) => { if (generation === journalLoadGeneration.current) finishDemoBookLoad("journals", error instanceof Error ? error.message : "Journals could not be loaded."); });
+  }, [selectedClient?.id, appDataSource, demoResetRevision, demoBooksReload]);
   const [paymentBooks, setPaymentBooks] = useState<DemoPaymentBook[]>([]);
   const paymentBooksRef = useRef<DemoPaymentBook[]>([]);
   const paymentLoadGeneration = useRef(0);
@@ -502,8 +518,8 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
     const generation = ++paymentLoadGeneration.current;
     paymentBooksRef.current = [];
     setPaymentBooks([]);
-    Promise.all(loadedDemoClientIds(selectedClient?.id, appDataSource).map((id) => demoPaymentService.list(id))).then((lists) => { const books = lists.flat(); if (generation === paymentLoadGeneration.current) { paymentBooksRef.current = books; setPaymentBooks(books); } }, () => undefined);
-  }, [selectedClient?.id, appDataSource, demoResetRevision]);
+    Promise.all(loadedDemoClientIds(selectedClient?.id, appDataSource).map((id) => demoPaymentService.list(id))).then((lists) => { const books = lists.flat(); if (generation === paymentLoadGeneration.current) { paymentBooksRef.current = books; setPaymentBooks(books); finishDemoBookLoad("payments", null); } }, (error: unknown) => { if (generation === paymentLoadGeneration.current) finishDemoBookLoad("payments", error instanceof Error ? error.message : "Payments could not be loaded."); });
+  }, [selectedClient?.id, appDataSource, demoResetRevision, demoBooksReload]);
   const [workpapers, setWorkpapers] = useState<DemoWorkpaperRecord[]>([]);
   const workpapersRef = useRef<DemoWorkpaperRecord[]>([]);
   const workpaperLoadGeneration = useRef(0);
@@ -545,8 +561,8 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   ], [paymentBooks]);
   const withCompanyEdits = (company: NonNullable<typeof activeDemoCompany>) => companyTransactions(company).map((transaction) => companyEdits[`${company.clientId}/${transaction.id}`] ?? transaction);
   const rawTransactions = useMemo(() => activeDemoCompany
-    ? [...withCompanyEdits(activeDemoCompany), ...entryTransactions(demoEntries, activeDemoClientId), ...paymentTransactions(paymentBooks, activeDemoClientId)]
-    : [...ownTransactions, ...entryTransactions(demoEntries), ...paymentTransactions(paymentBooks)],
+    ? [...withCompanyEdits(activeDemoCompany), ...entryTransactions(demoEntries.filter((record) => record.clientId === activeDemoClientId), activeDemoClientId), ...paymentTransactions(paymentBooks, activeDemoClientId)]
+    : [...ownTransactions, ...entryTransactions(demoEntries.filter((record) => (record.clientId ?? demoClient.id) === demoClient.id), demoClient.id), ...paymentTransactions(paymentBooks)],
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [activeDemoCompany, activeDemoClientId, ownTransactions, demoEntries, paymentBooks, companyEdits]);
   // "All clients" lists every demo company that has detailed records, each row tagged with its client.
@@ -785,14 +801,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
     if (view === "Reports") setHomeSignal((count) => count + 1);
     setView("Reports");
   };
-  // Month End shows one client's books even while "All clients" is selected. Opening a workflow from it must open that same client.
-  const keepMonthEndClient = () => {
-    if (appDataSource !== "demo" || activeClient) return;
-    const owner = clients.find((client) => client.id === monthEndClient.id);
-    if (owner) selectClient(owner);
-  };
   const openStepView = (destination: StepView) => {
-    keepMonthEndClient();
     return destination === "Transactions" ? openTransactions()
       : destination === "Bookkeeping Review" ? setView("Bookkeeping Review")
       : destination === "Reconcile" ? openReconcile()
@@ -1477,7 +1486,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   const queueScopedRequests = useMemo(() => queueRequests.filter((request) => request.clientId === monthEndClient.id), [queueRequests, monthEndClient.id]);
   const queueTransactions = useMemo(() => rawTransactions.map((transaction) => relevantTransactionStatus(transaction, queueScopedRequests)), [rawTransactions, queueScopedRequests]);
   const monthEndView = useMonthEnd({
-    enabled: queueRequestReady && (view === "Month End" || (source === "demo" && (view === "Dashboard" || view === "Clients"))),
+    enabled: queueRequestReady && (source !== "demo" || (Boolean(selectedClient) && demoBooksReady)) && (view === "Month End" || (source === "demo" && (view === "Dashboard" || view === "Clients"))),
     source,
     client: monthEndClient,
     period,
@@ -1489,7 +1498,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
     refreshToken: `${view}:${demoResetRevision}`,
   });
   const monthEndItemsNow = toMonthEndItems(monthEndView.status === "ready" ? monthEndView.checklist : null);
-  // Demo records are scoped to the selected fictional company; unselected clients contribute summary tasks only.
+  // Demo records are scoped to the selected fictional company.
   const queueAvailable = source === "demo" || reviewData !== null;
   const dataClient = activeDemoClient ?? demoClient;
   const records: ClientRecords =
@@ -1524,22 +1533,21 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
         accounts: [],
         reconciliations: company ? companyReconciliationsNow(company) : abcReconciliationsNow(),
         requests: clientRequests,
-        monthEnd: company ? companyMonthEndItems(company, { year: 2026, month: 8 }) as MonthEndItem[] : [],
+        monthEnd: [],
         today: todayIso,
       }];
     });
   }, // eslint-disable-next-line react-hooks/exhaustive-deps
   [source, dataClient.id, queueRequests, allClientTransactions, paymentBooks, demoEntries, todayIso]);
-  // Each other company's month-end checks come from its own stored reconciliations and sign-offs. Until they load (or if they cannot be read) the static, never-complete list stands in.
-  const otherClientContexts = useMemo<ClientMonthEndContext[]>(() => otherClientBase.map((item) => {
+  // Other clients' transaction and ledger data are only fully loaded in the All clients scope.
+  const clientMonthEndContexts: ClientMonthEndContext[] = [records, ...otherClientBase].map((item) => {
     const company = getAdditionalDemoCompany(item.client.id);
-    return { id: item.client.id, name: item.client.name, ledger: mergeDemoPayments(paymentBooks, mergeDemoJournals(journalRecords, mergedLedger(demoEntries, company?.ledger, item.client.id), item.client.id), item.client.id), transactions: item.transactions, requests: item.requests };
-  }), [otherClientBase, paymentBooks, journalRecords, demoEntries]);
-  const otherClientMonthEnd = useClientsMonthEnd({ enabled: queueRequestReady && source === "demo" && !selectedClient && ["Dashboard", "Clients", "Inbox", "Bookkeeping Review"].includes(view), contexts: otherClientContexts, period, today: todayIso, refreshToken: `${view}:${demoResetRevision}` });
+    return { id: item.client.id, name: item.client.name, ledger: mergeDemoPayments(paymentBooks, mergeDemoJournals(journalRecords, mergedLedger(demoEntries, company?.ledger, item.client.id), item.client.id), item.client.id), transactions: item.transactions, requests: item.requests, available: queueRequestReady && demoBooksReady && (!selectedClient || selectedClient.id === item.client.id) };
+  });
+  const clientMonthEnds = useClientsMonthEnd({ enabled: source === "demo" && ["Dashboard", "Clients", "Inbox", "Bookkeeping Review"].includes(view), contexts: clientMonthEndContexts, period, today: todayIso, refreshToken: `${view}:${demoResetRevision}:${demoBooksReload}` });
   const otherClientRecords = useMemo<ClientRecords[]>(() => otherClientBase.map((item) => {
-    const stored = otherClientMonthEnd[item.client.id];
-    return stored ? { ...item, monthEnd: stored } : item;
-  }), [otherClientBase, otherClientMonthEnd]);
+    return { ...item, monthEnd: clientMonthEnds[item.client.id]?.items ?? [] };
+  }), [otherClientBase, clientMonthEnds]);
   const queueRecords = (client: ClientRecords): ClientRecords => {
     const clientRequests = queueRequests.filter((request) => request.clientId === client.client.id);
     const originalTransactions = source === "demo"
@@ -1547,14 +1555,11 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
       : client.transactions;
     return { ...client, requests: clientRequests, transactions: originalTransactions.map((transaction) => relevantTransactionStatus(transaction, clientRequests)) };
   };
-  const otherClientTasks = otherClientRecords.flatMap((client) => {
-    const detailed = buildWorkTasks(queueRecords(client));
-    // Until ABC Plumbing's stored month-end state is read, its summary figure stands in rather than implying it is finished.
-    if (client.client.id !== demoClient.id || otherClientMonthEnd[client.client.id]) return detailed;
-    const summary = clients.find((item) => item.id === client.client.id);
-    return [...detailed, ...(summary ? buildSummaryTasks([summary]).filter((task) => task.kind === "summary-month-end") : [])];
-  });
-  const baseTasks = queueAvailable ? [...buildWorkTasks(queueRecords(records)), ...otherClientTasks].map((task) => {
+  const otherClientTasks = otherClientRecords.flatMap((client) => buildWorkTasks(queueRecords(client)));
+  const primaryQueueRecords = source === "demo" && !selectedClient
+    ? { ...records, monthEnd: clientMonthEnds[records.client.id]?.items ?? [] }
+    : records;
+  const baseTasks = queueAvailable ? [...buildWorkTasks(queueRecords(primaryQueueRecords)), ...otherClientTasks].map((task) => {
     if (task.kind !== "uncategorized" || !task.recordId) return task;
     const match = ruleSuggestionMap.get(task.recordId);
     return match ? { ...task, priority: match.rule.reviewPriority, issue: "Uncategorized transaction with rule suggestion", description: `${task.description} Rule "${match.rule.name}" suggests ${match.rule.category}.`, automationId: match.rule.id, status: "Ready to review" as const } : task;
@@ -1627,13 +1632,20 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
   const visibleTasks = filterTasks(allTasks, { clientId: activeClient?.id });
   const hasDetail = !activeClient || activeClient.id === demoClient.id || ADDITIONAL_DEMO_CLIENT_IDS.includes(activeClient.id);
   const showNoDetail = Boolean(activeClient) && !hasDetail && detailViews.includes(view);
-  const scopeName = source === "demo" ? activeClient?.name ?? demoClient.name : sandboxName;
+  const scopeName = source === "demo" ? activeClient?.name ?? "All clients" : sandboxName;
   const clientMonthEnd = (client: Client) => {
     if (!queueRequestReady) return null;
     if (client.id !== demoClient.id && !ADDITIONAL_DEMO_CLIENT_IDS.includes(client.id)) return null;
-    if (selectedClient?.id === client.id) return monthEndView.status === "ready" && monthEndView.checklist ? completionPercent(monthEndView.checklist) : null;
-    const stored = otherClientMonthEnd[client.id];
-    return stored ? monthEndPercent(stored) : client.monthEnd;
+    return clientMonthEnds[client.id]?.percent ?? null;
+  };
+  const clientReconciliation = (client: Client) => {
+    const summary = clientMonthEnds[client.id];
+    if (!summary) return "Loading...";
+    if (!summary.reconciliations) return "Not available";
+    const accounts = demoReconciliationAccountIds(client.id);
+    if (accounts.length === 0) return NOT_AVAILABLE;
+    const counts = summarizePeriod(summary.reconciliations, accounts, period);
+    return (["Completed", "In progress", "Blocked", "Not started"] as const).map((status) => `${status}: ${counts[status]}`).join(" · ");
   };
   const openedMonthEnd = source === "demo" ? (selectedClient ? clientMonthEnd(selectedClient) : null) : monthEndView.status === "ready" && monthEndView.checklist ? completionPercent(monthEndView.checklist) : null;
 
@@ -1764,7 +1776,7 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
       </aside>
 
       <main className="main-content">
-        {automationError && view !== "Settings" && <p className="settings-error" role="alert">{automationError}</p>}
+        {!localConnectedCompany && automationError && view !== "Settings" && <p className="settings-error" role="alert">{automationError}</p>}
         <header className="topbar">
           <div>
             <p className="eyebrow">
@@ -1776,7 +1788,9 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
               }).format(currentDate)}
             </p>
             <h1>
-              {view === "Dashboard"
+              {view === "Dashboard" && localConnectedCompany
+                ? localConnectedCompany.name
+                : view === "Dashboard"
                 ? activeClient
                   ? activeClient.name
                   : companyOpen && source === "quickbooks"
@@ -1785,22 +1799,28 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
                 : view}
             </h1>
           </div>
-          <div className="global-source-area">
+          {localConnectedCompany ? <LocalClientScopeSelector client={localConnectedCompany} onChange={setLocalConnectedCompany} onExit={() => setLocalConnectedCompany(null)} /> : <div className="global-source-area">
             <ClientSwitcher source={source} clients={clients} selected={activeClient} sandboxName={sandboxName} onSelect={selectClient} />
             <AccountSourceSwitch source={appDataSource} onChange={changeAppDataSource} />
             <span className={`source-badge ${source}`}>{source === "demo" ? "Demo data" : "QuickBooks Sandbox"}</span>
             {appDataSource === "quickbooks" && <div className="global-source-meta"><strong>{quickBooksCompany?.CompanyName || "QuickBooks Sandbox"}</strong><span>Sandbox · Write Enabled · Test Data Only</span></div>}
             {appDataSource === "quickbooks" && !quickBooksStatus.connected && <button className="text-button" onClick={openSettings}>Connect in Settings →</button>}
-          </div>
+          </div>}
           <button className="help-button" aria-label="Get help">
             ?
           </button>
         </header>
 
-        {scopeViews.includes(view) && <ScopeNotice source={source} client={activeClient} />}
-        {queueRequestsEnabled && queueRequestNotice}
+        {!localConnectedCompany && scopeViews.includes(view) && <ScopeNotice source={source} client={activeClient} />}
+        {!localConnectedCompany && queueRequestsEnabled && queueRequestNotice}
 
-        {showNoDetail && activeClient ? (
+        {localConnectedCompany && view === "Clients" ? (
+          <div className="page-content"><LocalClientManagement onOpen={(client) => { setLocalConnectedCompany(client); setView("Accounting Workspace"); }} /></div>
+        ) : localConnectedCompany && isLocalQuickBooksView(view) ? (
+          <LocalQuickBooksWorkspace key={`${localConnectedCompany.id}:${view}`} client={localConnectedCompany} view={view} />
+        ) : localConnectedCompany && view !== "Accounting Workspace" ? (
+          <div className="page-content"><div className="data-state-message">This page is not available for a local QuickBooks client. No demo data is shown.</div></div>
+        ) : !localConnectedCompany && showNoDetail && activeClient ? (
           <NoDetailNotice
             client={activeClient}
             monthEnd={clientMonthEnd(activeClient)}
@@ -1808,13 +1828,16 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
             onBack={() => setView("Dashboard")}
           />
         ) : view === "Accounting Workspace" && accountingWorkspaceEnabled ? (
-          source !== "demo" ? <div className="data-state-message">The fictional accounting workspace is unavailable in QuickBooks Sandbox. Switch to Demo Data to choose a fictional company.</div>
-          : <AccountingWorkspaceSelector
-            company={activeClient}
-            connectedCompany={localConnectedCompany}
-            onConnectedCompanyChange={setLocalConnectedCompany}
-            devBypass={devBypass}
-          />
+          <div className="page-content">
+            {source !== "demo" && !localConnectedCompany ? <div className="data-state-message">The fictional accounting workspace is unavailable in QuickBooks Sandbox. Switch to Demo Data to choose a fictional company.</div>
+              : <AccountingWorkspaceSelector
+                key={localConnectedCompany?.id ?? "preview"}
+                company={activeClient}
+                connectedCompany={localConnectedCompany}
+                onConnectedCompanyChange={setLocalConnectedCompany}
+                devBypass={devBypass}
+              />}
+          </div>
         ) : view === "Dashboard" ? (
           <Dashboard
             client={activeClient}
@@ -1859,7 +1882,9 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
             period={period}
             today={todayIso}
             monthEndFor={clientMonthEnd}
-            monthEndLive={(client) => queueRequestReady && ((selectedClient?.id === client.id && monthEndView.status === "ready" && Boolean(monthEndView.checklist)) || Boolean(otherClientMonthEnd[client.id]))}
+            reconciliationFor={clientReconciliation}
+            summaryError={source === "demo" && (Boolean(demoBooksError) || Object.values(clientMonthEnds).some((summary) => summary.error))}
+            onRetrySummary={() => setDemoBooksReload((value) => value + 1)}
             onOpen={openClient}
             onOpenLocalClient={(client) => {
               selectClient(null);
@@ -1873,8 +1898,25 @@ function App({ user, onSignOut, devBypass = false }: { user: AuthUser; onSignOut
           <BookkeepingReview source={source} rows={buildFindingRows({ source, live: visibleTasks.filter(isAccountingFinding), dismissed: dismissedFindings.filter(isAccountingFinding), decisions: decisionsForReview, records: sourceRecordsFor, detailClientId: source === "demo" && !activeClient ? null : records.client.id })} history={decisionsForReview.filter((decision) => decision.source === source && (!activeClient || decision.clientId === activeClient.id))} decisionStatus={reviewDecisionStatus} decisionDurable={reviewDecisionDurable} decisionError={reviewDecisionError} onRetryDecisions={() => void loadReviewDecisions(reviewSource)} available={queueAvailable && queueRequestReady} loading={reviewLoading} error={reviewError} today={localIsoDate(currentDate)} selectedRecurring={selectedRecurring} onBackRecurring={() => setSelectedRecurring(null)} onResolveRecurring={resolveRecurringReminder} onSourceChange={changeAppDataSource} onReview={reviewFinding} onDismiss={(task, reason) => recordReviewDecision(task, "dismissed", reason)} onReopen={(task) => recordReviewDecision(task, "reopened")} />
         ) : view === "Inbox" ? (
           <Inbox tasks={visibleTasks} source={source} available={queueAvailable && queueRequestReady} loading={reviewLoading} error={reviewError} scopeLabel={activeClient?.name ?? (source === "demo" ? "All clients" : sandboxName)} today={localIsoDate(currentDate)} onOpenTask={openTask} />
+        ) : view === "Month End" && source === "demo" && !activeClient ? (
+          <div className="page-content">
+            <section className="welcome-row"><div><h2>Month End</h2><p className="muted">Each checklist belongs to one client.</p></div></section>
+            <section className="panel reports-client-gate" data-testid="month-end-client-gate">
+              <h3>Choose a client for Month End</h3>
+              <p className="muted">All clients is selected. Choose a client to view its month-end checklist.</p>
+              <div className="reset-actions">
+                {clients.map((client) => <button key={client.id} type="button" className="secondary-button" onClick={() => { selectClient(client); window.scrollTo(0, 0); }}>Open Month End for {client.name}</button>)}
+              </div>
+            </section>
+          </div>
         ) : (view === "Transactions" || view === "Month End") && !queueRequestReady ? (
           <div className="page-content"><p>Request-dependent information is unavailable until the server requests load.</p></div>
+        ) : view === "Month End" && source === "demo" && !demoBooksReady ? (
+          <div className="page-content">
+            {demoBooksError
+              ? <div role="alert" className="data-state-message error">Accounting data could not be loaded: {demoBooksError} <button className="secondary-button" onClick={() => setDemoBooksReload((value) => value + 1)}>Retry</button></div>
+              : <p role="status" className="data-state-message">Loading accounting data...</p>}
+          </div>
         ) : view === "Transactions" ? (
           <Transactions
             transactions={tabTransactions}
@@ -2160,7 +2202,7 @@ function NoDetailNotice({ client, monthEnd, onOpenDetailed, onBack }: { client: 
         <p className="muted">Demo data only includes individual transactions, invoices, bills and requests for {demoClient.name}. {client.name} has summary figures only and is not connected to QuickBooks.</p>
         <div className="detail-list">
           <span><small>Items flagged</small><strong>{client.attention}</strong></span>
-          <span><small>Reconciliation</small><strong>{client.reconciliation}</strong></span>
+          <span><small>Reconciliation</small><strong>{NOT_AVAILABLE}</strong></span>
           <span><small>Month end</small><strong>{monthEnd === null ? NOT_AVAILABLE : `${monthEnd}%`}</strong></span>
         </div>
         <button className="primary-button" onClick={onOpenDetailed}>Open {demoClient.name}'s records <span>→</span></button>
@@ -2384,7 +2426,9 @@ function Clients({
   period,
   today,
   monthEndFor,
-  monthEndLive,
+  reconciliationFor,
+  summaryError,
+  onRetrySummary,
   onOpen,
   onOpenLocalClient,
   onOpenReconcile,
@@ -2399,8 +2443,9 @@ function Clients({
   period: Period;
   today: string;
   monthEndFor: (client: Client) => number | null;
-  /** True when the month-end figure was calculated for the selected period rather than being the stored summary. */
-  monthEndLive: (client: Client) => boolean;
+  reconciliationFor: (client: Client) => string;
+  summaryError: boolean;
+  onRetrySummary: () => void;
   onOpen: (client: Client) => void;
   onOpenLocalClient: (client: { id: string; name: string }) => void;
   onOpenReconcile: (client: Client) => void;
@@ -2418,6 +2463,7 @@ function Clients({
         </div>
       </section>
       {import.meta.env.DEV && <LocalClientManagement onOpen={onOpenLocalClient} />}
+      {summaryError && <div role="alert" className="data-state-message error">Some accounting, reconciliation, or month-end data could not be loaded. <button className="secondary-button" onClick={onRetrySummary}>Retry</button></div>}
       <div className="client-card-grid">
         {source === "quickbooks" ? (
           <button className="full-client-card" onClick={onOpenCompany}>
@@ -2456,9 +2502,7 @@ function Clients({
             const monthEnd = monthEndFor(client);
             const notice = periodNotice(period, client.month, today);
             const attention = attentionStatus(open);
-            // Stored summary figures only describe their own period; never present them for another one.
-            const monthEndShown = monthEnd !== null && (notice.figuresMatch || monthEndLive(client)) ? monthEnd : null;
-            const monthEndLabel = monthEndStatus(monthEndShown);
+            const monthEndLabel = monthEndStatus(monthEnd);
             const next = nextTaskFor(tasks, client.id, today);
             return (
               <article className="full-client-card" key={client.id} data-client-id={client.id}>
@@ -2483,7 +2527,7 @@ function Clients({
                   <span>
                     <small>Reconciliation</small>
                     <button className="card-action reconcile-link" onClick={() => onOpenReconcile(client)} aria-label={`Open Reconcile for ${client.name}`}>
-                      {notice.figuresMatch ? client.reconciliation : `Check ${notice.label}`} <span aria-hidden="true">→</span>
+                      {reconciliationFor(client)} <span aria-hidden="true">→</span>
                     </button>
                   </span>
                   <span>
@@ -2494,10 +2538,10 @@ function Clients({
                 <div className="client-card-progress">
                   <span>
                     <small>{monthEndLabel.label}</small>
-                    <strong>{monthEndShown === null ? (monthEnd === null ? NOT_AVAILABLE : `Not available for ${notice.label}`) : `${monthEndShown}%`}</strong>
+                    <strong>{monthEnd === null ? NOT_AVAILABLE : `${monthEnd}%`}</strong>
                   </span>
                   <span className="progress-bar">
-                    <span style={{ width: `${monthEndShown ?? 0}%` }} />
+                    <span style={{ width: `${monthEnd ?? 0}%` }} />
                   </span>
                   <span className="row-arrow" aria-hidden="true">→</span>
                 </div>
@@ -5639,7 +5683,7 @@ function Reconcile({
           clients={[demoClient.id, ...ADDITIONAL_DEMO_CLIENT_IDS].map((id) => ({
             id,
             name: clientChoices.find((client) => client.id === id)?.name ?? (id === demoClient.id ? demoClient.name : getAdditionalDemoCompany(id)?.clientName ?? id),
-            accountIds: id === demoClient.id ? demoReconSources.map((item) => item.id) : getAdditionalDemoCompany(id)?.reconciliationAccounts.map((account) => account.id) ?? [],
+            accountIds: demoReconciliationAccountIds(id),
           }))}
           period={period}
           source="demo"

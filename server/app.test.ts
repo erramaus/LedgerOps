@@ -7,6 +7,8 @@ import type { AppConfig } from './config.js'
 import { TransactionUpdateError } from './transactionLines.js'
 import { ownerFixture } from '../test-support/ownerFixture.js'
 import type { CompanyLedgerApiService } from './companyLedgerApi.js'
+import type { LocalClientManagementStore } from './localClientManagement.js'
+import { LocalQuickBooksService } from './localQuickBooks.js'
 
 const ORIGIN = 'http://localhost:5173'
 const START = 1_700_000_000_000
@@ -136,6 +138,127 @@ describe('local ledger mounting', () => {
     await request(app).get(`/api/ledger/${companyId}/accounts`).expect(401)
     await request(app).get('/api/local-ledger/company').expect(401)
     expect(service.listAccounts).not.toHaveBeenCalled()
+  })
+
+  it('binds local Sandbox OAuth to an authenticated owner, client, session and one-use state', async () => {
+    const harness = build()
+    const { gateway } = fakeQuickBooks()
+    const manager: LocalClientManagementStore = {
+      durable: true, list: vi.fn(), get: vi.fn(), create: vi.fn(), update: vi.fn(),
+    }
+    const qb = new LocalQuickBooksService('postgresql://localhost/unused', Buffer.alloc(32), manager, {
+      protect: vi.fn(), unprotect: vi.fn(),
+    }, { clientId: 'fictional', clientSecret: 'fictional' })
+    vi.spyOn(qb, 'status').mockResolvedValue({ connected: false })
+    vi.spyOn(qb, 'authorize').mockResolvedValue()
+    let prior = Promise.resolve()
+    vi.spyOn(qb, 'consumeOAuthState').mockImplementation(async (_state, consume) => {
+      const current = prior.then(consume)
+      prior = current.then(() => undefined, () => undefined)
+      return current
+    })
+    const connect = vi.spyOn(qb, 'connect').mockResolvedValue()
+    const forget = vi.spyOn(qb, 'forget').mockResolvedValue()
+    const saveDraft = vi.spyOn(qb, 'saveReviewDraft').mockResolvedValue({ version: 1 })
+    const savePeriod = vi.spyOn(qb, 'saveReconciliationPeriod').mockResolvedValue({ version: 1 })
+    const signReview = vi.spyOn(qb, 'signStatementReview').mockResolvedValue({ version: 1 })
+    const importStatement = vi.spyOn(qb, 'importStatement').mockResolvedValue({ id: companyId })
+    const statementHistory = vi.spyOn(qb, 'statementImports').mockResolvedValue({ imports: [], matches: [] })
+    const statementMatch = vi.spyOn(qb, 'reviewStatementMatch').mockResolvedValue({ version: 1 })
+    const owner = ownerFixture(bookkeeper.subject)
+    let active = true
+    const firmStore = {
+      activeFirmMemberships: async (issuer: string, subject: string) =>
+        active ? owner.activeFirmMemberships(issuer, subject) : [],
+    }
+    let now = Date.now()
+    const app = createApp({
+      config: harness.config, quickbooks: gateway, authProvider: harness.provider, firmStore,
+      sessionStore: new session.MemoryStore(), now: () => now,
+      localLedger: { service, companyId },
+      localClientManagement: { store: manager, service: { provisionPeriods: vi.fn() } },
+      localQuickBooks: qb,
+    })
+    try {
+      await request(app).get(`/api/local-quickbooks/${companyId}/status`).expect(401)
+      await request(app).put(`/api/local-quickbooks/${companyId}/review-drafts/bank-1`).send({}).expect(401)
+      await request(app).post(`/api/local-quickbooks/${companyId}/statement-reviews/2026-01/sign`).send({}).expect(401)
+      await request(app).get(`/api/local-quickbooks/${companyId}/statement-reviews/2026-01/history`).expect(401)
+      await request(app).get(`/api/local-quickbooks/${companyId}/statement-imports/bank-1`).expect(401)
+      await request(app).post(`/api/local-quickbooks/${companyId}/statement-imports/bank-1`).send({}).expect(401)
+      const agent = request.agent(app)
+      const login = await agent.get('/api/auth/login')
+      await agent.get('/api/auth/callback').query({ state: stateFrom(login.headers.location), code: 'code' }).expect(302)
+      const sessionResponse = await agent.get('/api/auth/session')
+      const csrf = sessionResponse.body.csrfToken as string
+      await agent.post(`/api/local-quickbooks/${companyId}/connect`).expect(403)
+      await agent.put(`/api/local-quickbooks/${companyId}/review-drafts/bank-1`).send({}).expect(403)
+      expect(saveDraft).not.toHaveBeenCalled()
+      await agent.put(`/api/local-quickbooks/${companyId}/review-drafts/bank-1`).set('X-CSRF-Token', csrf).send({}).expect(200)
+      expect(saveDraft).toHaveBeenCalledOnce()
+      await agent.post(`/api/local-quickbooks/${companyId}/reconciliation-history/bank-1`).send({}).expect(403)
+      await agent.post(`/api/local-quickbooks/${companyId}/statement-reviews/2026-01/sign`).send({}).expect(403)
+      await agent.post(`/api/local-quickbooks/${companyId}/statement-reviews/2026-01/reopen`).send({}).expect(403)
+      await agent.post(`/api/local-quickbooks/${companyId}/statement-imports/bank-1`).send({}).expect(403)
+      await agent.post(`/api/local-quickbooks/${companyId}/statement-imports/bank-1/match`).send({}).expect(403)
+      expect(importStatement).not.toHaveBeenCalled()
+      expect(statementMatch).not.toHaveBeenCalled()
+      expect(statementHistory).not.toHaveBeenCalled()
+      await agent.get(`/api/local-quickbooks/${companyId}/statement-imports/bank-1`).expect(200)
+      await agent.post(`/api/local-quickbooks/${companyId}/statement-imports/bank-1`).set('X-CSRF-Token', csrf).send({}).expect(200)
+      await agent.post(`/api/local-quickbooks/${companyId}/statement-imports/bank-1/match`).set('X-CSRF-Token', csrf).send({}).expect(200)
+      expect(importStatement).toHaveBeenCalledOnce()
+      expect(statementMatch).toHaveBeenCalledOnce()
+      expect(statementHistory).toHaveBeenCalledOnce()
+      expect(savePeriod).not.toHaveBeenCalled()
+      expect(signReview).not.toHaveBeenCalled()
+      await agent.post(`/api/local-quickbooks/${companyId}/reconciliation-history/bank-1`).set('X-CSRF-Token', csrf).send({}).expect(200)
+      await agent.post(`/api/local-quickbooks/${companyId}/statement-reviews/2026-01/sign`).set('X-CSRF-Token', csrf).send({}).expect(200)
+      expect(savePeriod).toHaveBeenCalledOnce()
+      expect(signReview).toHaveBeenCalledOnce()
+      const begin = async () => {
+        const response = await agent.post(`/api/local-quickbooks/${companyId}/connect`).set('X-CSRF-Token', csrf).expect(200)
+        return stateFrom(response.body.authorizationUrl)
+      }
+      const firstState = await begin()
+      await request(app).get('/api/local-quickbooks/callback').query({ state: firstState, code: 'fictional-code', realmId: '111' }).expect(401)
+      const invalid = await agent.get('/api/local-quickbooks/callback').query({ state: 'a'.repeat(64), code: 'fictional-code', realmId: '111' })
+      expect(invalid.headers.location).toBe('/LedgerOps/?local_quickbooks=error')
+      await agent.get('/api/local-quickbooks/callback').query({ state: firstState, code: 'fictional-code', realmId: '111' }).expect(302)
+      expect(connect).not.toHaveBeenCalled()
+
+      const expiredState = await begin()
+      now += 11 * 60 * 1000
+      await agent.get('/api/local-quickbooks/callback').query({ state: expiredState, code: 'fictional-code', realmId: '111' }).expect(302)
+      expect(connect).not.toHaveBeenCalled()
+      const goodState = await begin()
+      const callback = await agent.get('/api/local-quickbooks/callback').query({ state: goodState, code: 'fictional-code', realmId: '111' })
+      expect(callback.headers.location).toBe('/LedgerOps/?local_quickbooks=connected')
+      expect(connect).toHaveBeenCalledOnce()
+      expect(connect.mock.calls[0].slice(1)).toEqual([companyId, 'fictional-code', '111', goodState, expect.stringMatching(/^[a-f0-9]{64}$/)])
+      await agent.get('/api/local-quickbooks/callback').query({ state: goodState, code: 'fictional-code', realmId: '111' }).expect(302)
+      expect(connect).toHaveBeenCalledOnce()
+      const concurrentState = await begin()
+      const callbacks = await Promise.all([
+        agent.get('/api/local-quickbooks/callback').query({ state: concurrentState, code: 'fictional-code', realmId: '111' }),
+        agent.get('/api/local-quickbooks/callback').query({ state: concurrentState, code: 'fictional-code', realmId: '111' }),
+      ])
+      expect(callbacks.map((result) => result.headers.location)).toEqual(expect.arrayContaining([
+        '/LedgerOps/?local_quickbooks=connected', '/LedgerOps/?local_quickbooks=error',
+      ]))
+      expect(connect).toHaveBeenCalledTimes(2)
+      await agent.post(`/api/local-quickbooks/${companyId}/records`).set('X-CSRF-Token', csrf).expect(404)
+      await agent.get(`/api/local-quickbooks/${companyId}/records`).query({ entity: 'Unsupported' }).expect(400)
+      await agent.post(`/api/local-quickbooks/${companyId}/forget`).set('X-CSRF-Token', csrf).send({}).expect(400)
+      await agent.post(`/api/local-quickbooks/${companyId}/forget`).set('X-CSRF-Token', csrf).send({ confirmManualRevocation: true }).expect(204)
+      expect(forget).toHaveBeenCalledOnce()
+      active = false
+      await agent.get(`/api/local-quickbooks/${companyId}/status`).expect(401)
+      await agent.put(`/api/local-quickbooks/${companyId}/review-drafts/bank-1`).set('X-CSRF-Token', csrf).send({}).expect(401)
+      expect(saveDraft).toHaveBeenCalledOnce()
+      await agent.post(`/api/local-quickbooks/${companyId}/statement-reviews/2026-01/sign`).set('X-CSRF-Token', csrf).send({}).expect(401)
+      expect(signReview).toHaveBeenCalledOnce()
+    } finally { await qb.close() }
   })
 })
 

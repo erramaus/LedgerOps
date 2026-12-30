@@ -78,7 +78,13 @@ describe('PostgreSQL onboarding coverage gate', () => {
       }]
       expect(run([]).stderr).toContain('local client onboarding coverage did not pass')
       expect(run(suite('pending')).stderr).toContain('local client onboarding coverage did not pass')
-      expect(run(suite('passed')).stderr).toContain('authorized-review suite was not executed')
+      expect(run(suite('passed')).stderr).toContain('local Sandbox isolation coverage did not pass')
+      const sandbox = (status: string) => [{
+        name: 'server/localQuickBooks.postgres.test.ts',
+        assertionResults: [{ title: 'isolates two Sandbox connections across restart, refresh, authorization changes, and revocation', status }],
+      }]
+      expect(run([...suite('passed'), ...sandbox('pending')]).stderr).toContain('local Sandbox isolation coverage did not pass')
+      expect(run([...suite('passed'), ...sandbox('passed')]).stderr).toContain('authorized-review suite was not executed')
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }

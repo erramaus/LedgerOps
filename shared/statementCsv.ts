@@ -3,11 +3,24 @@ import { daysBetween, isValidIsoDate, parseMoneyToCents } from './reconciliation
 
 export const MAX_CSV_ROWS = 5000
 
+export function detectCsvDelimiter(source: string): string {
+  const counts = new Map([ [',', 0], [';', 0], ['\t', 0] ])
+  let quoted = false
+  for (let index = 0; index < source.length; index++) {
+    const char = source[index]
+    if (char === '"') {
+      if (quoted && source[index + 1] === '"') index++
+      else quoted = !quoted
+    } else if (!quoted && (char === '\r' || char === '\n')) break
+    else if (!quoted && counts.has(char)) counts.set(char, counts.get(char)! + 1)
+  }
+  return [...counts].sort((left, right) => right[1] - left[1])[0][0]
+}
+
 /** Parses CSV text (quoted fields, escaped quotes, embedded newlines; comma, semicolon or tab). */
 export function parseCsv(text: string): string[][] {
   const source = text.replace(/^\uFEFF/, '')
-  const firstLine = source.split(/\r?\n/, 1)[0] ?? ''
-  const delimiter = [',', ';', '\t'].map((candidate) => ({ candidate, count: firstLine.split(candidate).length })).sort((left, right) => right.count - left.count)[0].candidate
+  const delimiter = detectCsvDelimiter(source)
   const rows: string[][] = []
   let row: string[] = []
   let field = ''

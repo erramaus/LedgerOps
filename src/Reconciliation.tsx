@@ -90,6 +90,7 @@ export function ReconcileWorkspace({
   const [storage, setStorage] = useState<Storage | null>(null);
   const [records, setRecords] = useState<RecordSummary[]>([]);
   const [listError, setListError] = useState<string | null>(null);
+  const [listLoading, setListLoading] = useState(true);
   const [account, setAccount] = useState<ReconAccount | null>(null);
   const [form, setForm] = useState<Form>({ periodStart: "", periodEnd: "", statementDate: "", beginning: "", ending: "", openingConfirmed: false });
   const [statementLines, setStatementLines] = useState<StatementLine[]>([]);
@@ -111,12 +112,15 @@ export function ReconcileWorkspace({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [homeSignal]);
   const refresh = async () => {
+    setListLoading(true);
     try {
       const result = await reconciliationService.list(source, client.id);
       setRecords(result.records);
       setListError(null);
     } catch (listFailure) {
       setListError(errorText(listFailure));
+    } finally {
+      setListLoading(false);
     }
   };
 
@@ -368,7 +372,7 @@ export function ReconcileWorkspace({
       {notice && <div className="data-state-message" role="status">{notice}</div>}
       {error && <div className="data-state-message error" role="alert">{error}</div>}
 
-      {step === "accounts" && <AccountStep accounts={accounts} records={records} listError={listError} busy={busy} period={statusPeriod} onChoose={chooseAccount} onOpen={openSaved} />}
+      {step === "accounts" && <AccountStep accounts={accounts} records={records} listError={listError} listLoading={listLoading} busy={busy} period={statusPeriod} onChoose={chooseAccount} onOpen={openSaved} />}
       {step === "statement" && account && (
         <StatementStep account={account} form={form} setForm={setForm} lines={statementLines} setLines={setStatementLines} previous={completedFor(account.id).filter((record) => record.periodEnd < form.periodStart).slice(-1)[0]} locked={Boolean(completed)} busy={busy} onContinue={() => void startWork(true)} />
       )}
@@ -393,7 +397,7 @@ export function ReconcileClientPicker({ clients, period, source, onOpen }: { cli
     setLoading(true);
     Promise.all(clients.map(async (client) => [client.id, (await reconciliationService.list(source, client.id)).records] as const)).then(
       (entries) => { if (live) { setByClient(Object.fromEntries(entries)); setError(null); setLoading(false); } },
-      (failure: unknown) => { if (live) { setError(failure instanceof Error ? failure.message : "Unable to load saved reconciliations."); setLoading(false); } },
+      (failure: unknown) => { if (live) { setByClient({}); setError(failure instanceof Error ? failure.message : "Unable to load saved reconciliations."); setLoading(false); } },
     );
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -412,7 +416,7 @@ export function ReconcileClientPicker({ clients, period, source, onOpen }: { cli
             <div className="reconciliation-account-card kind-bank" key={client.id} data-testid="recon-client-card">
               <div className="account-card-header"><span className="account-icon">Client</span><span><strong>{client.name}</strong><small>{client.accountIds.length} accounts · {formatMonthKey(monthKey(period))}</small></span></div>
               <div className="account-card-details">
-                {loading ? <span><small>Loading status…</small></span> : (["Completed", "In progress", "Blocked", "Not started"] as const).map((status) => <span key={status}><small>{status}</small><strong>{counts[status]}</strong></span>)}
+                {loading ? <span><small>Loading status…</small></span> : error ? <span><small>Status not available</small></span> : (["Completed", "In progress", "Blocked", "Not started"] as const).map((status) => <span key={status}><small>{status}</small><strong>{counts[status]}</strong></span>)}
               </div>
               <button className="primary-button" onClick={() => onOpen(client.id)} aria-label={`Open reconciliations for ${client.name}`}>Open {client.name} <span>→</span></button>
             </div>
@@ -426,7 +430,7 @@ export function ReconcileClientPicker({ clients, period, source, onOpen }: { cli
 
 const statusTone = (status: string) => status.toLowerCase().replaceAll(" ", "-");
 
-function AccountStep({ accounts, records, listError, busy, period, onChoose, onOpen }: { accounts: ReconAccount[]; records: RecordSummary[]; listError: string | null; busy: boolean; period: MonthRef; onChoose: (account: ReconAccount) => void; onOpen: (record: RecordSummary) => void }) {
+function AccountStep({ accounts, records, listError, listLoading, busy, period, onChoose, onOpen }: { accounts: ReconAccount[]; records: RecordSummary[]; listError: string | null; listLoading: boolean; busy: boolean; period: MonthRef; onChoose: (account: ReconAccount) => void; onOpen: (record: RecordSummary) => void }) {
   return (
     <>
       <h3>Choose the account to reconcile</h3>
@@ -446,13 +450,13 @@ function AccountStep({ accounts, records, listError, busy, period, onChoose, onO
               </div>
               <div className="period-status-line" data-testid="period-status">
                 <small>{formatMonthKey(monthKey(period))}</small>
-                <span className={`recon-status ${statusTone(current.status)}`}>{current.status}</span>
+                <span className={`recon-status ${listError || listLoading ? "" : statusTone(current.status)}`}>{listLoading ? "Loading..." : listError ? "Not available" : current.status}</span>
               </div>
-              {current.reason && <p className="recon-blocked-reason">{current.reason}</p>}
+              {!listError && !listLoading && current.reason && <p className="recon-blocked-reason">{current.reason}</p>}
               <div className="account-card-details">
-                <span><small>Last completed reconciliation</small><strong>{last ? formatLongDate(last.periodEnd) : "None in LedgerOps yet"}</strong></span>
-                {last && <span><small>Statement ending balance</small><strong>{formatCents(last.endingCents)}</strong></span>}
-                {account.lastReconciled && !last && <span><small>Earlier history (demo)</small><strong>{account.lastReconciled}</strong></span>}
+                <span><small>Last completed reconciliation</small><strong>{listLoading ? "Loading..." : listError ? "Not available" : last ? formatLongDate(last.periodEnd) : "None in LedgerOps yet"}</strong></span>
+                {!listError && !listLoading && last && <span><small>Statement ending balance</small><strong>{formatCents(last.endingCents)}</strong></span>}
+                {!listError && !listLoading && account.lastReconciled && !last && <span><small>Earlier history (demo)</small><strong>{account.lastReconciled}</strong></span>}
               </div>
               <button className="primary-button" onClick={() => onChoose(account)} aria-label={`Start reconciliation for ${account.name}`}>Start reconciliation <span>→</span></button>
             </div>

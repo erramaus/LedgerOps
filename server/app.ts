@@ -37,6 +37,8 @@ import { createFirmClientRequestRouter } from './firmClientRequests.js'
 import type { FirmClientRequestStore } from '../shared/firmClientRequests.js'
 import { createCompanyManagementRouter, type CompanyManagementStore } from './companyManagement.js'
 import { createLocalClientManagementRouter, type LocalClientManagementStore } from './localClientManagement.js'
+import { createLocalQuickBooksRouter } from './localQuickBooksApi.js'
+import type { LocalQuickBooksService } from './localQuickBooks.js'
 import { createDemoTransactionRegistryRouter } from './transactionRegistry.js'
 import type { QuickBooksReportKey } from './quickbooks.js'
 import { isValidIsoDate } from '../shared/period.js'
@@ -57,6 +59,7 @@ declare module 'express-session' {
     csrfToken?: string
     loginTransaction?: LoginTransaction & { createdAt: number }
     quickBooksOAuth?: { state: string; createdAt: number }
+    localQuickBooksOAuth?: { state: string; nonce: string; createdAt: number; firmId: string; userId: string; companyId: string }
   }
 }
 
@@ -81,6 +84,7 @@ export type AppDependencies = {
   companyManagementStore?: CompanyManagementStore
   localLedger?: { service: CompanyLedgerApiService; companyId: string }
   localClientManagement?: { store: LocalClientManagementStore; service: Pick<PostgresCompanyLedgerService, 'provisionPeriods'> }
+  localQuickBooks?: LocalQuickBooksService
   now?: () => number
 }
 
@@ -112,6 +116,9 @@ export function createApp(dependencies: AppDependencies) {
   if (dependencies.localLedger && (config.production || process.env.NODE_ENV === 'production' || devBypass || !/^http:\/\/localhost(:\d+)?$/.test(config.appOrigin))) {
     throw new Error('The local ledger requires a localhost development server without authentication bypass.')
   }
+  if (dependencies.localQuickBooks && (!dependencies.localLedger || !dependencies.localClientManagement || !authReady)) {
+    throw new Error('Local QuickBooks requires authenticated local client management.')
+  }
   const bypassSecret = config.sessionSecret ?? crypto.randomBytes(32).toString('hex')
   const app = express()
 
@@ -120,6 +127,7 @@ export function createApp(dependencies: AppDependencies) {
   if (config.production) app.set('trust proxy', 1)
 
   app.use(cors({ origin: (origin, callback) => callback(null, !origin || config.corsOrigins.has(origin)) }))
+  if (dependencies.localQuickBooks) app.use('/api/local-quickbooks', express.json({ limit: '512kb' }))
   app.use(express.json())
   app.use('/api', (_request, response, next) => {
     response.setHeader('Cache-Control', 'no-store')
@@ -379,6 +387,17 @@ export function createApp(dependencies: AppDependencies) {
         dependencies.localClientManagement.store,
         dependencies.localClientManagement.service,
       ))
+    }
+    if (dependencies.localQuickBooks) {
+      app.use('/api/local-quickbooks', requireAuth, requireCsrf, async (request, response, next) => {
+        try {
+          if (!await activeSessionOwner(request)) return void response.status(403).json({ error: 'Client access was denied.' })
+          next()
+        } catch {
+          console.error('[local QuickBooks] owner verification failed; details suppressed.')
+          response.status(503).json({ error: 'Client authorization is unavailable.' })
+        }
+      }, createLocalQuickBooksRouter(dependencies.localQuickBooks, now))
     }
   }
 

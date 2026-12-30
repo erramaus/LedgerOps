@@ -50,10 +50,10 @@ authorization, and row-level security checks are unchanged.
 
 ## Connection status
 
-QuickBooks Online is recorded as a client preference only. The existing OAuth
-implementation has shared connection state and is not safe to associate with
-multiple clients, so the onboarding wizard does not start it or claim a
-connection succeeded. Xero is a future integration.
+QuickBooks Online is recorded as a client preference during onboarding.
+An explicitly enabled local-only Sandbox integration can be connected after
+the client is saved. The separate existing shared OAuth implementation is
+not used for local client connections. Xero is a future integration.
 
 Plaid Link is not configured in this workspace. CSV statement import is not
 implemented as a company-scoped review-only workflow. Both are explicitly
@@ -64,6 +64,159 @@ journal entries.
 If client creation succeeds but book setup fails, the client remains saved.
 Use **Retry setup** rather than creating it again. If loading clients fails,
 use **Retry loading clients** after the local service is available.
+
+## Local QuickBooks Sandbox
+
+This feature is Windows-only and disabled by default. It requires a local
+workspace with client onboarding, an Intuit **development** client ID and
+secret, and an Intuit Sandbox company. Use it only on a trusted local machine;
+it is not a multi-user server and uses HTTP on localhost. Register exactly
+`http://localhost:5173/api/local-quickbooks/callback` as the development
+redirect URI. Never use production credentials or a production company.
+
+To explicitly upgrade and enable the local workspace, set the following in a
+private PowerShell session, then start the launcher. The secret is prompted
+without echoing it; do not paste it into a command or save it in the repository.
+
+```powershell
+$env:LEDGEROPS_LOCAL_QUICKBOOKS = 'true'
+$env:QUICKBOOKS_ENVIRONMENT = 'sandbox'
+$env:QUICKBOOKS_REDIRECT_URI = 'http://localhost:5173/api/local-quickbooks/callback'
+$env:QUICKBOOKS_CLIENT_ID = Read-Host 'Intuit development client ID'
+$secret = Read-Host 'Intuit development client secret' -AsSecureString
+$bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
+try {
+  $env:QUICKBOOKS_CLIENT_SECRET = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+  powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\start-local-accounting.ps1 -Workspace Bookkeeper
+} finally {
+  Remove-Item Env:LEDGEROPS_LOCAL_QUICKBOOKS,Env:QUICKBOOKS_ENVIRONMENT,Env:QUICKBOOKS_REDIRECT_URI,Env:QUICKBOOKS_CLIENT_ID,Env:QUICKBOOKS_CLIENT_SECRET -ErrorAction SilentlyContinue
+  [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+}
+```
+
+The explicit opt-in adds local-only migrations 17–19 and restricted grants.
+It never changes the production migration registry. Subsequent starts must
+set the opt-in and credentials again to expose the integration; without them,
+the connection table remains installed but the integration is disabled.
+When enabled, the local server reserves the IPv6 localhost callback path
+alongside the IPv4 frontend; it refuses to start if IPv6 cannot be reserved.
+
+On **Clients**, connect each active client separately and select its Sandbox
+company. After the Intuit callback, return to **Clients** to see the result.
+The same Sandbox company cannot be connected to two clients in one workspace.
+Company verification requires an Intuit-signed OpenID realm claim matching the
+OAuth callback. The returned `CompanyInfo.Id` is an entity ID, not the realm
+ID, and the Sandbox endpoint alone does not verify the realm in the URL.
+Live OpenID realm verification remains a release blocker; do not treat the mocked
+authorization tests as confirmation that Intuit issues the required claim.
+Pause further live authorization tests until that verification is resumed.
+Connections created before this verification remain stored but cannot load
+records until explicitly disconnected and reauthorized.
+Each client offers paginated, read-only chart-of-accounts and selected
+transaction-type queries. No accounting records are imported, modified, or
+posted to either system. Intuit's accounting OAuth scope itself permits more
+than read access; this integration implements only read operations.
+
+After opening a local client, the main navigation uses that client for
+Sandbox records and reports. The local client selector switches scope; use
+**Exit local client** to return to the existing preview. The records shown
+use paginated reads. QuickBooks report figures are requested
+for the selected client and dates; unavailable data is reported as an error,
+not replaced with demo data.
+
+The local Sandbox pages provide read-only balances, searchable transaction and
+document lists, supported expense-line categories, limited review indicators,
+and formatted reports. Document settlement is derived from the remaining
+balance, not asserted to be a payment. Totals are unavailable when records
+have unknown balances or currencies, currencies differ, or credits make the
+result ambiguous. Up to 50,000 records per type are read in ID order.
+The integration checks the count before and after paging, rejects duplicate
+IDs and count mismatches, and fails explicitly above the limit. These checks
+cannot detect every concurrent change: QuickBooks can change during the read,
+so this is not an atomic snapshot.
+
+Reconcile stores separate review drafts for each client, Sandbox company,
+account and statement period. Each save appends a version with the authenticated
+reviewer and timestamp; stale saves are rejected. Period history remains in
+the local database on disconnect and is accessible again only when the same
+Sandbox company is reconnected to that client. The earlier account-only draft
+is still accessible under **Legacy account draft** and is removed on disconnect.
+Save before switching clients or pages. Checkmarks and entered statement
+balances do not reconcile or clear transactions; historical balances and
+complete account registers are unavailable. Review indicators include
+purchase expense lines, unusual amounts, potential duplicates and unavailable
+fields, plus overdue invoices and bills; decisions are not saved.
+
+Under **Reconcile → Import statements**, select a client's bank or credit card
+account, statement period and currency, then upload a CSV (maximum 64,000
+bytes and 5,000 transactions). Confirm the column mapping, date format and
+balance direction. Comma, semicolon and tab delimiters are supported, along
+with ISO dates or explicitly chosen month/day/year and day/month/year dates.
+Amounts use decimal cents; unsupported bank formats must be converted before
+import. Ambiguous dates, out-of-period rows, skipped zero amounts,
+invalid rows and inconsistent provided opening/closing balances block import.
+If either balance is omitted, the balance equation is explicitly unverified.
+QuickBooks verifies the selected account and, when available, its currency;
+otherwise currency requires manual confirmation. Exact and normalized
+duplicates for the same client, Sandbox company and account are blocked.
+Overlapping periods require explicit confirmation; overlapping import IDs,
+the authenticated reviewer and timestamp are retained.
+
+Imports are append-only and scoped to the client, Sandbox company and account.
+The local database retains the file name, content identifier, mapping,
+normalized statement lines, balances and overlap confirmations, not the
+original CSV file. The account-scoped history limit is 1,000 imports and
+10,000 match events; further saves are blocked rather than hiding older history.
+Statement lines are sensitive financial information stored
+in the local database; token encryption does not encrypt these lines.
+Period review displays overlapping imported evidence. Candidate matching reads
+supported QuickBooks types without changing them and compares exact date,
+absolute amount, account reference and currency. Candidates are suggestions,
+not confirmed matches: direction, unsupported types and unavailable fields
+require manual review. A failed or incomplete QuickBooks read prevents matching.
+After reviewing direction, an owner can confirm a candidate; the server
+rechecks its account, date, currency and amount against QuickBooks. Removing a
+match requires a reason. Both actions are append-only and retain reviewer and
+timestamp. A previously confirmed match is not automatically reverified when
+QuickBooks changes and must not be interpreted as a current reconciliation.
+Importing or viewing a statement never posts, clears or reconciles anything.
+
+Month End permits an individual financial statement review sign-off, not a
+month close. It records the authenticated reviewer, date, report checks,
+figures and source counts; reopening requires a reason and preserves history.
+The server checks report dates, USD currency, accrual basis and report
+arithmetic, and requires versioned records for the supported account,
+transaction, invoice, bill and credit entities. It reads those records and
+both statements twice, checks page counts and uniqueness, and refuses to sign
+when evidence is unavailable, inconsistent or exceeds 10,000 source records.
+Sign-off rechecks the evidence server-side. Later verification marks the
+review stale when supported source data changes; until verification succeeds,
+its currentness is unknown. The reads are not atomic and do not cover every
+possible QuickBooks entity, so they cannot prove that all books are complete
+or detect every concurrent change.
+
+Receipts, historical reconciliation completion, client requests and other
+checklist inputs remain unavailable; overall closing stays blocked rather than
+treating unknown evidence as complete. The separate local accounting workspace
+continues to use its own PostgreSQL ledger rather than importing QuickBooks.
+
+The database stores each client's token pair encrypted using Windows DPAPI for
+the current Windows user, bound to its firm and client. Database row security
+and active owner and client-membership checks enforce client isolation. Tokens
+are not sent to the browser. Windows DPAPI does not protect against other
+processes running as the same Windows user. Backing up the database alone
+does not preserve the ability to decrypt tokens under a different Windows
+profile; revoke access in Intuit and reconnect if the profile is lost.
+The workspace signing key also binds Sandbox company identifiers: disconnect
+all clients before rotating that key. The integration refuses a mismatched key.
+
+Disconnect first revokes the token with Intuit and removes the local record
+only after confirmed revocation. Archived clients can still be disconnected.
+If revocation or key recovery fails, manually revoke the app in Intuit, then
+use **Remove local connection after manual revocation**. This removes the
+local record only and cannot verify Intuit's revocation. A crash or database
+failure during a token rotation can also require manual revocation and
+reconnection.
 
 ## Browser verification
 

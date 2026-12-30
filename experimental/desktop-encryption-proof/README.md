@@ -6,7 +6,7 @@ ephemeral random key, wraps it via Electron's asynchronous `safeStorage`, checks
 encrypted storage, then discards the database and wrapped key. The key is never
 printed. `safeStorage` is DPAPI-backed on Windows and Keychain-backed on macOS;
 same-user round trips have been tested on all three CI targets. It does not implement
-offline authorization, sync, backup, signing or notarization.
+offline authorization, sync, production backup, signing or notarization.
 
 The pinned binding is SQLite3MultipleCiphers, configured in SQLCipher v4
 compatibility mode. It is not Zetetic SQLCipher; interoperation with that
@@ -48,7 +48,64 @@ The same-user test does not establish protection against a different user or
 malicious code in the same context. Official SQLCipher interoperability remains
 untested.
 
-## Encrypted backup design (not implemented)
+Step 3W did not execute either Windows or macOS under separate OS accounts.
+Windows has other local accounts, but this session has no authorized credentials
+or elevated account-management access; no existing accounts were modified.
+There is no local macOS runner. A future isolation test must run the same
+packaged application as two genuinely distinct OS users, prove the second user
+can read the ciphertext bytes, and then require its key-unwrapping attempt to
+fail. It must not infer cryptographic isolation from file permissions alone.
+
+## Fictional closed-database backup proof
+
+The local Windows proof checkpoints the WAL, closes the only database
+connection, and copies the encrypted file to a new temporary file. It checks
+integrity and expected content with the database key before creating a
+non-overwriting backup link. It then tests missing and incorrect keys,
+header-corrupted and truncated copies, restore and reopen, and a simulated
+exception before publication. It scans the resulting files for fictional
+markers and checks that ordinary SQLite cannot read the backup.
+
+This is a test of a quiescent, single-process database only, not a backup
+implementation for real data. The backup uses the original database key, not
+an independent recovery key. It does not coordinate concurrent processes, test
+power loss or process termination, flush files and directory metadata, prevent
+stale temporary files after a crash, cover attachments, authenticate a backup
+manifest, or guarantee filesystem durability. The exception test is not a
+crash test. The changed backup checks have not run on macOS. Never copy a live
+SQLite database while ignoring its WAL.
+
+SQLite3MultipleCiphers' maintainer warns that a binding's ordinary backup API
+does not automatically configure an encrypted destination. Do not use a
+plaintext intermediate or assume an ordinary SQLite backup is encrypted.
+Its temporary tables are not encrypted; the proof uses memory-only temporary
+storage and only checks for its fictional marker, not every possible disclosure.
+Memory-only settings do not address swap, crash dumps, or compromised processes.
+
+References: [SQLite3MultipleCiphers overview](https://utelle.github.io/SQLite3MultipleCiphers/),
+[backup API discussion](https://github.com/m4heshd/better-sqlite3-multiple-ciphers/issues/46),
+and [Electron safeStorage](https://www.electronjs.org/docs/latest/api/safe-storage).
+
+## Recovery design (not implemented)
+
+Generate a distinct random backup data-encryption key and wrap it with a
+separately generated, high-entropy user-held recovery secret using a vetted
+authenticated key-wrapping scheme. Store the wrapped key and versioned,
+authenticated metadata with the encrypted backup; display the recovery secret
+once and require offline storage independent of the computer. Do not use a
+DPAPI- or Keychain-only wrapper as the sole recovery mechanism. Define a
+user-confirmed recovery-key rotation and backup-retention process. A
+human-chosen passphrase would need a separately reviewed memory-hard KDF and
+rate-limiting strategy; do not treat it as equivalent to a random secret.
+
+On a replacement computer, require fresh online authentication, device
+authorization and company permissions before offering restore. Validate the
+backup's authenticated metadata, decrypt and validate into a new isolated
+location, rewrap keys for the new OS user, and publish only after a successful
+integrity check. Lost recovery material can make unsynced data permanently
+unrecoverable; a recovery key also grants access to the backup and must never
+be logged, uploaded in plaintext or exposed to the renderer. The exact protocol,
+key lifecycle, misuse resistance and threat model require independent review.
 
 Use the chosen encrypted SQLite engine's supported consistent snapshot or
 encrypted export facility; verify the destination is encrypted with a
@@ -73,3 +130,12 @@ licenses, installer dependencies and applicable export rules. The proof's
 SQLCipher-compatible format is a separate implementation and is not a
 commercial Zetetic SQLCipher binary; if that vendor's binaries are later used,
 their commercial agreement must be assessed separately.
+
+SQLCipher v4 compatibility uses AES-256-CBC and per-page HMAC. The
+SQLite3MultipleCiphers documentation discourages its legacy compatibility mode
+for newly created databases; this proof uses it only for format experiments.
+Compatibility with Zetetic SQLCipher itself has not been tested. Electron's
+native binding must match the target architecture and Electron ABI, with
+trusted, verified binaries or a reproducible native build; Windows builds may
+require Visual Studio C++ tools. A final license, binary provenance and export
+review remains necessary.

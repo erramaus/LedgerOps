@@ -3,7 +3,7 @@ import { mockApp } from './support'
 
 async function expectStyledButtons(page: Page, screen: string) {
   const failures = await page.evaluate(() => {
-    const selector = '.primary-button, .secondary-button, .text-button, .back-button, .card-action, .help-button, .action-grid button'
+    const selector = '.primary-button, .secondary-button, .help-button, .action-grid button'
     return [...document.querySelectorAll<HTMLButtonElement>(selector)].flatMap((button) => {
       if (button.matches(':disabled, .danger-button, .danger-text') || !button.getClientRects().length || getComputedStyle(button).visibility !== 'visible') return []
       const style = getComputedStyle(button)
@@ -87,6 +87,10 @@ test('navigation and core pages use readable text contrast', async ({ page }) =>
   await expect(page.locator('.sidebar')).toHaveCSS('background-color', 'rgb(33, 66, 30)')
   await expect(page.locator('.brand-mark')).toHaveCSS('color', 'rgb(255, 255, 255)')
   await expect(page.locator('.workspace-label')).toHaveCSS('color', 'rgb(217, 221, 224)')
+  const source = page.getByLabel('Account data source')
+  await expect(source.getByRole('button', { name: 'Demo Data' })).toHaveCSS('box-shadow', /rgb\(242, 200, 117\)/)
+  await expect(source.getByRole('button', { name: 'QuickBooks Sandbox' })).toHaveCSS('box-shadow', 'none')
+  await expect(page.getByRole('button', { name: /Open Inbox/ })).toHaveCSS('background-color', 'rgb(33, 66, 30)')
   await expect(navigation.getByRole('button', { name: 'Clients' })).toHaveCSS('color', 'rgb(217, 221, 224)')
   await expect(navigation.getByRole('button', { name: 'Dashboard' })).toHaveCSS('color', 'rgb(255, 255, 255)')
   await expectReadableText(page, 'Dashboard')
@@ -98,6 +102,44 @@ test('navigation and core pages use readable text contrast', async ({ page }) =>
     await expectReadableText(page, name)
     await expectStyledButtons(page, name)
   }
+})
+
+test('filter buttons use brand colors and show their selected state', async ({ page }) => {
+  await mockApp(page)
+  await page.goto('./')
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Transactions' }).click()
+  await page.mouse.move(0, 0)
+  const filters = page.locator('.filter-row[aria-label="Status filters"]')
+  const selected = filters.locator('button').first()
+  const other = filters.locator('button').nth(1)
+  await expect(selected).toHaveAttribute('aria-pressed', 'true')
+  await expect(other).toHaveAttribute('aria-pressed', 'false')
+  await expect(selected).toHaveCSS('background-color', 'rgb(33, 66, 30)')
+  await expect(selected).toHaveCSS('color', 'rgb(255, 255, 255)')
+  await expect(selected).toHaveCSS('box-shadow', /rgb\(242, 200, 117\)/)
+  await expect(other).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+  await expect(other).toHaveCSS('color', 'rgb(33, 66, 30)')
+  await expect(other).toHaveCSS('box-shadow', 'none')
+  await other.hover()
+  await expect(other).toHaveCSS('background-color', 'rgb(229, 244, 235)')
+  await other.click()
+  await expect(other).toHaveAttribute('aria-pressed', 'true')
+  await expect(other).toHaveCSS('box-shadow', /rgb\(242, 200, 117\)/)
+  await expect(selected).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('client card actions remain compact, readable links and navigate', async ({ page }) => {
+  await mockApp(page)
+  await page.goto('./')
+  const navigation = page.getByRole('navigation', { name: 'Main navigation' })
+  await navigation.getByRole('button', { name: 'Clients' }).click()
+  const action = page.locator('.card-action').first()
+  await expect(action).toBeVisible()
+  await expect(action).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(action).toHaveCSS('color', 'rgb(33, 66, 30)')
+  await expect(action).toHaveCSS('text-decoration-line', 'underline')
+  await action.click()
+  await expect(navigation.getByRole('button', { name: 'Reconcile' })).toHaveClass(/active/)
 })
 
 test('accounting workspace and onboarding form use readable text contrast', async ({ page }) => {

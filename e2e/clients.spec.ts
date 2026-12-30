@@ -133,6 +133,7 @@ test.describe('Clients tab usability', () => {
   })
 
   test('distinguishes client archive actions from ordinary actions', async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 900 })
     await start(page)
     await page.route('**/api/local-ledger/clients', (route) => route.fulfill({ json: {
       accountType: 'bookkeeper',
@@ -144,8 +145,18 @@ test.describe('Clients tab usability', () => {
     } }))
     await page.reload()
     await nav(page, /Clients/).click()
+    const searchFits = await page.getByLabel('Search clients').evaluate((input) =>
+      input.getBoundingClientRect().right <= (input.parentElement?.getBoundingClientRect().right ?? 0) + 1)
+    expect(searchFits).toBe(true)
     const client = page.locator('.local-client-card').filter({ hasText: 'Fictional Client' })
-    await expect(client.getByRole('button', { name: 'Edit' })).toHaveCSS('background-color', 'rgb(33, 66, 30)')
+    await expect(client).toHaveCSS('flex-direction', 'column')
+    await expect(client.getByRole('button', { name: 'Open Books' })).toHaveCSS('background-color', 'rgb(33, 66, 30)')
+    const edit = client.getByRole('button', { name: 'Edit' })
+    await expect(edit).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(edit).toHaveCSS('color', 'rgb(33, 66, 30)')
+    await edit.click()
+    await expect(page.getByRole('dialog', { name: 'Edit Client' })).toBeVisible()
+    await page.getByRole('button', { name: 'Close', exact: true }).click()
     const archive = client.getByRole('button', { name: 'Archive' })
     await expect(archive).toHaveCSS('background-color', 'rgb(165, 49, 49)')
     await expect(archive).toHaveCSS('color', 'rgb(255, 255, 255)')

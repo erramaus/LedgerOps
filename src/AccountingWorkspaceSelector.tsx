@@ -11,7 +11,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export function AccountingWorkspaceSelector({ company, connectedCompany, onConnectedCompanyChange, devBypass }: {
   company: { id: string; name: string } | null
   connectedCompany: { id: string; name: string } | null
-  onConnectedCompanyChange: (company: { id: string; name: string }) => void
+  onConnectedCompanyChange: (company: { id: string; name: string } | null) => void
   devBypass: boolean
 }) {
   const [mode, setMode] = useState<'fictional' | 'connected'>(connectedCompany ? 'connected' : 'fictional')
@@ -76,8 +76,12 @@ export function AccountingWorkspaceSelector({ company, connectedCompany, onConne
   }, [mode, devBypass, retry, connectedCompany?.id, onConnectedCompanyChange])
 
   return <>
-    <label>Workspace data provider
-      <select value={mode} onChange={(event) => setMode(event.target.value === 'connected' ? 'connected' : 'fictional')}>
+    <label className="local-company-selector">Workspace data provider
+      <select value={mode} onChange={(event) => {
+        const next = event.target.value === 'connected' ? 'connected' : 'fictional'
+        setMode(next)
+        if (next === 'fictional') onConnectedCompanyChange(null)
+      }}>
         <option value="fictional">Fictional Preview</option>
         <option value="connected">Connected PostgreSQL</option>
       </select>

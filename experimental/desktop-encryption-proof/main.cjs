@@ -101,8 +101,11 @@ app.whenReady().then(async () => {
     db.close()
     db = open(recovered)
     assert.equal(db.prepare('SELECT value FROM fictional').get().value, `${marker} wal`)
+    const checkpoint = db.pragma('wal_checkpoint(TRUNCATE)')[0]
+    assert.equal(checkpoint.busy, 0, 'WAL checkpoint must complete before backup')
     db.close()
     checks.reopenCorrectKey = true
+    checks.backup = require('./backup-proof.cjs')(Database, DatabaseSync, work, file, recovered, `${marker} wal`, marker)
     db = open(randomBytes(32))
     assert.throws(() => db.prepare('SELECT value FROM fictional').get(), /encrypted|not a database/i)
     db.close()

@@ -10,7 +10,10 @@ import { PostgresCompanyLedgerService } from './companyLedgerService.js'
 import { assertCompanyLedgerRuntimeRole, companyLedgerDatabaseUrl } from './companyLedgerDatabase.js'
 import { COMPANY_LEDGER_CONTEXT_SETTING, companyLedgerContextSecret, createCompanyLedgerContextToken } from './companyLedgerContext.js'
 import { PostgresLocalClientManagementStore } from './localClientManagement.js'
+import { assertLocalQuickBooksStore, LocalQuickBooksService, localQuickBooksConfig } from './localQuickBooks.js'
+import { windowsUserTokenProtection } from './localQuickBooksTokenProtection.js'
 import { localWorkspace, matchesLocalWorkspaceUrl } from '../scripts/local-workspace-target.js'
+import { protectLocalhostCallbackPort } from '../scripts/local-sandbox-loopback.js'
 import * as quickbooks from './quickbooks.js'
 
 async function main() {
@@ -68,18 +71,56 @@ async function main() {
     localClientManagement = new PostgresLocalClientManagementStore(managementUrl)
     await localClientManagement.verifyRole()
   }
-  const app = express()
-  app.use('/api/quickbooks', (_request, response) => response.status(404).json({ error: 'Unavailable in local accounting development.' }))
-  app.use(createApp({
-    config: config.app,
-    quickbooks,
-    authProvider: createLocalOidcProvider(config.oidc),
-    sessionStore: createPostgresSessionStore(url, { precreated: true, redactErrors: true }),
-    firmStore: new PostgresFirmStore(url),
-    localLedger: { service, companyId },
-    ...(localClientManagement ? { localClientManagement: { store: localClientManagement, service } } : {}),
-  }))
-  app.listen(3001, '127.0.0.1', () => console.log('Local accounting API listening on 127.0.0.1:3001.'))
+  let localQuickBooks: LocalQuickBooksService | undefined
+  let closeCallbackPort: (() => void) | undefined
+  const cleanup = async () => {
+    closeCallbackPort?.()
+    const results = await Promise.allSettled([
+      service.close(), ...(localClientManagement ? [localClientManagement.close()] : []),
+      ...(localQuickBooks ? [localQuickBooks.close()] : []),
+    ])
+    const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+    if (failures.length) throw new AggregateError(failures.map((result) => result.reason), 'Local accounting startup cleanup failed.')
+  }
+  try {
+    if (env.LEDGEROPS_LOCAL_QUICKBOOKS === 'true') {
+      if (process.platform !== 'win32' || !localClientManagement) {
+        throw new Error('Local QuickBooks requires Windows and local client management.')
+      }
+      const config = localQuickBooksConfig(env)
+      const check = new pg.Pool({ connectionString: url, max: 1 })
+      try {
+        await assertLocalQuickBooksStore(check, secret)
+      } finally { await check.end() }
+      localQuickBooks = new LocalQuickBooksService(url, secret, localClientManagement, windowsUserTokenProtection, config)
+      closeCallbackPort = await protectLocalhostCallbackPort(5173)
+    } else if (env.LEDGEROPS_LOCAL_QUICKBOOKS) {
+      throw new Error('Invalid local QuickBooks opt-in.')
+    }
+    const app = express()
+    app.use('/api/quickbooks', (_request, response) => response.status(404).json({ error: 'Unavailable in local accounting development.' }))
+    app.use(createApp({
+      config: config.app,
+      quickbooks,
+      authProvider: createLocalOidcProvider(config.oidc),
+      sessionStore: createPostgresSessionStore(url, { precreated: true, redactErrors: true }),
+      firmStore: new PostgresFirmStore(url),
+      localLedger: { service, companyId },
+      ...(localClientManagement ? { localClientManagement: { store: localClientManagement, service } } : {}),
+      ...(localQuickBooks ? { localQuickBooks } : {}),
+    }))
+    const listener = app.listen(3001, '127.0.0.1', () => console.log('Local accounting API listening on 127.0.0.1:3001.'))
+    listener.once('error', () => {
+      console.error('Local accounting API could not bind its loopback port.')
+      process.exitCode = 1
+      void cleanup().catch(() => console.error('Local accounting startup cleanup failed; details suppressed.'))
+    })
+  } catch (error) {
+    try { await cleanup() } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], 'Local accounting startup cleanup failed.')
+    }
+    throw error
+  }
 }
 
 main().catch(() => {

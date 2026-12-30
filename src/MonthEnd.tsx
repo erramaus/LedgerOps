@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { PeriodPicker } from "./PeriodPicker";
 import { monthLabel, type Period } from "../shared/period";
-import { progressCounts, type ChecklistItem, type MonthEndEvent, type MonthEndRecord, type Source, type StepStatus, type StepView } from "../shared/monthEnd";
+import { completionPercent, progressCounts, type ChecklistItem, type MonthEndEvent, type MonthEndRecord, type Source, type StepStatus, type StepView } from "../shared/monthEnd";
 import type { MonthEndView } from "./useMonthEnd";
 
 const STATUS_CLASS: Record<StepStatus, string> = { "Not Started": "not-started", "In Progress": "in-progress", Blocked: "blocked", Complete: "complete" };
@@ -122,7 +122,7 @@ export function MonthEnd({
   const { checklist, record, status } = view;
   const closed = Boolean(checklist?.closed);
   const done = checklist ? checklist.items.filter((item) => item.id !== "approval" && item.status === "Complete").length : 0;
-  const percent = Math.round((done / 9) * 100);
+  const percent = checklist ? completionPercent(checklist) : 0;
   const counts = checklist ? progressCounts(checklist) : null;
   const closedWhileChanged = Boolean(record?.closing) && Boolean(checklist) && !checklist!.closed;
 

@@ -13,6 +13,7 @@ describe('parsing CSV text', () => {
   it('detects semicolon and tab delimiters and strips a byte-order mark', () => {
     expect(parseCsv('\uFEFFa;b\n1;2')).toEqual([['a', 'b'], ['1', '2']])
     expect(parseCsv('a\tb\n1\t2')).toEqual([['a', 'b'], ['1', '2']])
+    expect(parseCsv('"Memo, notes, details";Amount\nOffice;12.50')).toEqual([['Memo, notes, details', 'Amount'], ['Office', '12.50']])
   })
   it('keeps newlines inside quoted fields and handles CRLF', () => {
     expect(parseCsv('a,b\r\n"x\ny",2\r\n')).toEqual([['a', 'b'], ['x\ny', '2']])

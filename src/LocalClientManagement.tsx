@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { LocalQuickBooksPanel, localQuickBooksAvailable } from './LocalQuickBooksPanel'
 import {
   archiveLocalClient,
   createLocalClient,
@@ -44,6 +45,8 @@ export function LocalClientManagement({ onOpen }: { onOpen: (client: Pick<LocalC
   const [busy, setBusy] = useState(false)
   const [archiving, setArchiving] = useState<LocalClient | null>(null)
   const [recoveryClient, setRecoveryClient] = useState<LocalClient | null>(null)
+  const [quickBooksAvailable, setQuickBooksAvailable] = useState(false)
+  const [quickBooksMessage, setQuickBooksMessage] = useState('')
 
   const refresh = async () => {
     try {
@@ -64,6 +67,19 @@ export function LocalClientManagement({ onOpen }: { onOpen: (client: Pick<LocalC
   }
 
   useEffect(() => { void refresh() }, [])
+  useEffect(() => {
+    void localQuickBooksAvailable().then(setQuickBooksAvailable).catch(() => setQuickBooksMessage('QuickBooks availability could not be checked.'))
+    const url = new URL(window.location.href)
+    const result = url.searchParams.get('local_quickbooks')
+    if (result) {
+      setQuickBooksMessage(result === 'connected' ? 'QuickBooks Sandbox connected.'
+        : result === 'realm_in_use' ? 'That Sandbox company is already connected to another client. No token exchange was attempted.'
+        : result === 'revoke_unconfirmed' ? 'Sandbox verification failed and revocation was not confirmed. Revoke access in Intuit before retrying.'
+          : 'QuickBooks Sandbox connection failed. If you authorized access, revoke it in Intuit before retrying.')
+      url.searchParams.delete('local_quickbooks')
+      window.history.replaceState(window.history.state, '', url.toString())
+    }
+  }, [])
 
   const visible = useMemo(() => (result?.clients ?? [])
     .filter((client) => showArchived || !client.archived)
@@ -174,6 +190,7 @@ export function LocalClientManagement({ onOpen }: { onOpen: (client: Pick<LocalC
         ? <p className="inline-notice" role="status">Client onboarding is not enabled for this existing local database. To preserve its immutable account type and data, use a fresh local Bookkeeper workspace for multi-client setup.</p>
         : result.accountType !== 'bookkeeper' && <p className="inline-notice" role="status">This existing Business workspace allows one active company. Its account type is immutable; multi-client setup requires a fresh local Bookkeeper workspace.</p>}
       {error && <p className="inline-error" role="alert">{error}</p>}
+      {quickBooksMessage && <p role="status">{quickBooksMessage}</p>}
       {listFailed && <button type="button" className="secondary-button" disabled={busy} onClick={() => void refresh()}>Retry loading clients</button>}
       {recoveryClient && <div className="inline-notice">
         <p>Setup is incomplete for {recoveryClient.name}.</p>
@@ -191,7 +208,7 @@ export function LocalClientManagement({ onOpen }: { onOpen: (client: Pick<LocalC
       {visible.length === 0
         ? <p className="muted">{query ? 'No clients match this search.' : 'No clients to show yet.'}</p>
         : <div className="local-client-list">
-          {visible.map((client) => <article className="local-client-card" key={client.id}>
+          {visible.map((client) => <article className={`local-client-card${quickBooksAvailable ? ' local-client-card-with-sandbox' : ''}`} key={client.id}>
             <div>
               <h4>{client.name}</h4>
               <p>{client.contactName || 'No contact added'}{client.email ? ` · ${client.email}` : ''}</p>
@@ -203,6 +220,7 @@ export function LocalClientManagement({ onOpen }: { onOpen: (client: Pick<LocalC
               {!client.archived && <button type="button" className="text-button" disabled={busy} onClick={() => startEdit(client)}>Edit</button>}
               {!client.archived && <button type="button" className="text-button danger-text" disabled={busy} onClick={() => setArchiving(client)}>Archive</button>}
             </div>
+            {quickBooksAvailable && <LocalQuickBooksPanel companyId={client.id} archived={client.archived} />}
           </article>)}
         </div>}
 
@@ -249,8 +267,8 @@ export function LocalClientManagement({ onOpen }: { onOpen: (client: Pick<LocalC
           </fieldset>}
 
           {dialog === 'add' && step === 3 && <div className="connection-status-list">
-            <p>These connections are not enabled for per-client local books, so no connection will be reported as successful.</p>
-            <div><strong>QuickBooks Online Sandbox</strong><span>Unavailable: the existing OAuth connection is shared and cannot yet be safely tied to separate clients.</span></div>
+            <p>Connections can be set up after creating the client.</p>
+            <div><strong>QuickBooks Online Sandbox</strong><span>{quickBooksAvailable ? 'Connect separately from the client list after setup.' : 'Unavailable until explicitly enabled for this local workspace.'}</span></div>
             <div><strong>Bank connection with Plaid</strong><span>Unavailable: official Plaid Link and Sandbox infrastructure are not configured.</span></div>
             <div><strong>Import bank statements (CSV)</strong><span>Unavailable: a company-scoped, review-only importer is not implemented.</span></div>
             <button type="button" className="secondary-button" onClick={() => setStep(4)}>Skip for now</button>

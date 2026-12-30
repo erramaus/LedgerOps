@@ -80,6 +80,51 @@ workflow and its no-skips gate. Local tests require an explicitly configured
 loopback disposable database. Do not run these migrations against production
 as part of this step.
 
+## Step 4F trusted evidence contract
+
+`server/companyReviewEvidence.ts` defines a pure contract for constructing and
+checking review evidence from a trusted server-resolved snapshot. It validates
+firm/company ownership, requires at least one uniquely referenced
+`company-ledger` source row with a positive version and canonical update time,
+derives a stable finding ID from rule and source identities, and computes a
+SHA-256 fingerprint over canonical source facts, scope, references and versions.
+Evidence metadata includes source references/versions, server creation time and
+the latest source update time. Recomputing against fresh facts rejects changed
+versions or content, changed references, altered fingerprints and cross-scope
+substitution.
+
+The current application has no authoritative firm-owned accounting transaction
+table to provide these snapshots. `src/services/reviewFindings.ts` builds the
+live queue from frontend state and its `sourceFingerprint` is a non-cryptographic
+browser-side comparison; it is not trusted evidence. `server/transactionRegistry.ts`
+is a server-built but fictional Demo Mode registry: it combines demo fixtures,
+demo manual entries and demo payments, explicitly excludes browser-only edits
+and QuickBooks, and does not provide firm ownership or source versions. The
+legacy `review_decisions` store similarly records demo and QuickBooks Sandbox
+workflow history, not authoritative firm ledger evidence. QuickBooks Sandbox
+records remain sandbox data and are not treated as production accounting
+records.
+
+This contract is intentionally not wired to the authenticated adapter, routes,
+database, frontend or desktop demo. Its fictional tests verify deterministic
+generation, ownership scope, missing/unsupported records, version/content
+freshness and tampering. The existing PostgreSQL adapter tests separately cover
+real-session membership authorization and archived-company writes. Fresh-source
+validation is therefore **not yet atomic with `decide`**; no production
+decisions may rely on this helper until an authoritative provider is implemented
+to load and lock its company-owned source rows in the adapter's transaction.
+Migration 008 also has nowhere to persist source references/versions or an
+evidence-provisioning audit event. Those persistence and transactional
+requirements need a new migration and provider design; migrations 001–008 were
+left unchanged for Step 4F.
+
+Future cloud and offline implementations can share the canonical snapshot,
+finding-ID and fingerprint rules. Cloud must provide fresh records from the
+authorized company transaction. Offline use must verify those same facts
+against trusted, versioned encrypted local records and an approved device
+authorization lease; this contract alone grants no permission, proves no source
+authority and does not authorize offline writes or synchronization.
+
 ## Encrypted SQLite adapter requirements
 
 First establish verified device authorization, scoped permissions, lease expiry,

@@ -49,6 +49,97 @@ test.describe('Dashboard usability', () => {
     })
   }
 
+  for (const width of [601, 760, 761, 1024, 1280, 1440, 1920]) {
+    test(`keeps the desktop sidebar beside the workspace at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await start(page)
+      const sidebar = page.locator('.sidebar')
+      const navigation = page.getByRole('navigation', { name: 'Main navigation' })
+      const main = page.locator('.main-content')
+      const sidebarBox = await sidebar.boundingBox()
+      const mainBox = await main.boundingBox()
+      expect(sidebarBox).not.toBeNull()
+      expect(mainBox).not.toBeNull()
+      expect(mainBox!.x).toBeCloseTo(sidebarBox!.x + sidebarBox!.width, 0)
+      expect(mainBox!.y).toBeCloseTo(sidebarBox!.y, 0)
+      await expect(navigation).toHaveCSS('display', 'grid')
+      await expect(sidebar).toHaveCSS('background-color', 'rgb(33, 66, 30)')
+      const overflow = await navigation.evaluate((element) => element.scrollWidth - element.clientWidth)
+      expect(overflow).toBe(0)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+      await navigation.getByRole('button', { name: 'Clients' }).click()
+      await expect(page.getByRole('heading', { name: 'Clients', exact: true }).first()).toBeVisible()
+    })
+  }
+
+  for (const width of [320, 375, 600]) {
+    test(`wraps mobile navigation without a horizontal scrollbar at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await start(page)
+      const sidebar = page.locator('.sidebar')
+      const navigation = page.getByRole('navigation', { name: 'Main navigation' })
+      const main = page.locator('.main-content')
+      const sidebarBox = await sidebar.boundingBox()
+      const mainBox = await main.boundingBox()
+      expect(sidebarBox).not.toBeNull()
+      expect(mainBox).not.toBeNull()
+      expect(mainBox!.y).toBeGreaterThanOrEqual(sidebarBox!.y + sidebarBox!.height)
+      await expect(navigation).toHaveCSS('flex-wrap', 'wrap')
+      const overflow = await navigation.evaluate((element) => element.scrollWidth - element.clientWidth)
+      expect(overflow).toBe(0)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1)
+      await navigation.getByRole('button', { name: 'Clients' }).click()
+      await expect(page.getByRole('heading', { name: 'Clients', exact: true }).first()).toBeVisible()
+    })
+  }
+
+  for (const width of [320, 375, 601, 768, 1024, 1280, 1440, 1920]) {
+    test(`keeps main sections within the viewport at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      await start(page)
+      await page.route('**/api/local-ledger/clients', (route) => route.fulfill({ json: { accountType: 'bookkeeper', clients: [] } }))
+      const navigation = page.getByRole('navigation', { name: 'Main navigation' })
+      const failures: string[] = []
+      for (const name of ['Dashboard', 'Clients', 'Inbox', 'Bookkeeping Review', 'Transactions', 'Reconcile', 'Receivables', 'Payables', 'Reports', 'Month End', 'Client Requests', 'Settings', 'Accounting Workspace']) {
+        await navigation.getByRole('button', { name, exact: false }).click()
+        await expect(navigation.getByRole('button', { name, exact: false })).toHaveClass(/active/)
+        await expect(page.locator('main h1')).toBeVisible()
+        if (name === 'Clients') await expect(page.getByLabel('Search clients')).toBeVisible()
+        if (name === 'Accounting Workspace') await expect(page.locator('main > .page-content')).toBeVisible()
+        if (name === 'Reports' && width === 768) {
+          expect((await page.locator('.welcome-row > div').first().boundingBox())!.width).toBeGreaterThan(250)
+        }
+        const overflow = await page.evaluate(() => {
+          const width = document.documentElement.clientWidth
+          const amount = document.documentElement.scrollWidth - width
+          const elements = amount > 1 ? [...document.querySelectorAll('main *')].filter((element) => element.getBoundingClientRect().right > width + 1).slice(-5).map((element) => `${element.tagName.toLowerCase()}.${element.className}`) : []
+          return { amount, elements }
+        })
+        if (overflow.amount > 1) failures.push(`${name}: ${overflow.amount}px of page overflow (${overflow.elements.join(', ')})`)
+      }
+      await navigation.getByRole('button', { name: 'Dashboard', exact: false }).click()
+      await page.locator('label.client-switcher select').selectOption({ label: 'ABC Plumbing' })
+      const clientOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+      if (clientOverflow > 1) failures.push(`Selected client dashboard: ${clientOverflow}px of page overflow`)
+      await navigation.getByRole('button', { name: 'Accounting Workspace', exact: false }).click()
+      await expect(page.getByRole('heading', { name: 'Chart of accounts' })).toBeVisible()
+      const accountingOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+      if (accountingOverflow > 1) failures.push(`Selected accounting workspace: ${accountingOverflow}px of page overflow`)
+      expect(failures).toEqual([])
+    })
+  }
+
+  test('long unavailable values fit inside dashboard metric cards', async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 900 })
+    await start(page)
+    const overflow = await page.locator('.metric-group .metric-card strong').evaluateAll((values) => values.map((value) => {
+      value.textContent = 'Not available'
+      return value.scrollWidth - value.clientWidth
+    }))
+    expect(overflow.length).toBe(9)
+    expect(overflow.every((amount) => amount <= 1)).toBe(true)
+  })
+
   test('summary cards are grouped, keep all nine metrics, and open the matching tab', async ({ page }) => {
     await start(page)
     for (const group of ['Clients', 'Review work', 'Money and priorities']) {

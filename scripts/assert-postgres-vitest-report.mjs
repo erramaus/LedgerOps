@@ -32,6 +32,13 @@ if (!onboardingSuite?.assertionResults?.some((test) =>
   console.error('Required PostgreSQL local client onboarding coverage did not pass.')
   process.exit(1)
 }
+const sandboxSuite = testResults.find((result) =>
+  typeof result?.name === 'string' && result.name.includes('localQuickBooks.postgres.test.ts'))
+if (!sandboxSuite?.assertionResults?.some((test) =>
+  test.title === 'isolates two Sandbox connections across restart, refresh, authorization changes, and revocation' && test.status === 'passed')) {
+  console.error('Required PostgreSQL local Sandbox isolation coverage did not pass.')
+  process.exit(1)
+}
 // The suite path is matched because Vitest JSON shape may vary by reporter/version.
 const authorizedSuite = testResults.find((result) => {
   const name = typeof result?.name === 'string' ? result.name : ''
